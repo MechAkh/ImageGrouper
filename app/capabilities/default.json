@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What the UI calls from JavaScript: its own commands (allowed without a permission), and listening to events (scan-progress, scan-finished, output-progress, output-finished, native drag and drop). Folder picking, the clipboard and the window theme go through the app's own Rust commands.",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

@@ -1,0 +1,14 @@
+[package]
+name = "make_icons"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Renders ui/assets/app-icon.svg to the icons that tauri-build needs (app/icons)."
+
+# Not part of the app's workspace.
+[workspace]
+
+[dependencies]
+ico = "0.6.0"
+resvg = "0.50.0"
+

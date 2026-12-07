@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Image Grouper</title>
+<link rel="icon" href="assets/app-icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/app.css">
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="side" aria-label="Analysis setup">
+    <div class="brand">
+      <img src="assets/app-icon.svg" width="28" height="28" alt="">
+      <div><div class="brand-name">Image Grouper</div><div class="brand-ver" id="app-version"></div></div>
+    </div>
+
+    <fieldset class="side-body" id="side-body">
+      <section class="sec" aria-labelledby="folders-h">
+        <div class="sec-head"><h2 id="folders-h">Folders</h2><span class="sec-count" id="folder-count"></span></div>
+        <div class="folders" id="folder-list" role="listbox" tabindex="0" aria-labelledby="folders-h"></div>
+        <div class="row">
+          <button class="btn" type="button" id="add-folders"><span class="btn-ico" data-icon="plus"></span>Add folders</button>
+          <button class="btn quiet" type="button" id="remove-folder" disabled>Remove</button>
+        </div>
+      </section>
+
+      <section class="sec" aria-labelledby="options-h">
+        <div class="sec-head"><h2 id="options-h">Options</h2></div>
+        <label class="check"><input type="checkbox" id="opt-recursive"><span>Include subfolders</span></label>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="opt-cache"><span>Reuse cached analysis</span></label>
+          <span class="cache-stats" id="cache-stats"></span>
+          <button class="link-btn" type="button" id="clear-cache">Clear</button>
+        </div>
+      </section>
+
+      <section class="sec" aria-labelledby="grouping-h">
+        <div class="sec-head"><h2 id="grouping-h">Grouping</h2></div>
+        <div class="slider-field" id="similarity-field">
+          <div class="row"><label for="opt-similarity">Similarity</label>
+            <span class="sim-num"><input type="number" id="similarity-num" min="30" max="95" step="1" aria-label="Similarity in percent"><span aria-hidden="true">%</span></span>
+          </div>
+          <input type="range" id="opt-similarity" min="30" max="95" step="1" aria-describedby="similarity-hint">
+          <div class="row hint"><span>30% looser</span><span>stricter 95%</span></div>
+          <p class="hint" id="similarity-hint" aria-live="polite"></p>
+        </div>
+        <label class="select-field" for="opt-loners"><span>Images that match nothing</span>
+          <select id="opt-loners">
+            <option value="own">Each in a group of its own</option>
+            <option value="together">All in one group</option>
+            <option value="omit">Leave them out</option>
+          </select>
+        </label>
+      </section>
+    </fieldset>
+
+    <div class="side-foot">
+      <div class="seg" role="radiogroup" aria-label="Theme">
+        <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+        <label><input type="radio" name="theme" value="light"><span>Light</span></label>
+        <label><input type="radio" name="theme" value="system"><span>System</span></label>
+      </div>
+      <button class="btn primary big" type="button" id="scan-btn">Analyse</button>
+    </div>
+  </aside>
+
+  <main class="main" id="main">
+    <div id="banner"></div>
+    <div class="toolbar" id="toolbar" hidden>
+      <div class="summary" id="summary" aria-live="polite"></div>
+      <div class="toolbar-right">
+        <label class="tile-size" title="Tile size">
+          <span class="ts-ico small" data-icon="tiles-s"></span>
+          <input type="range" id="tile-size" min="120" max="360" step="10" aria-label="Tile size" aria-valuetext="">
+          <span class="ts-ico" data-icon="tiles-l"></span>
+        </label>
+        <span class="ab-sep"></span>
+        <button class="btn quiet" type="button" id="edit-undo" disabled><span class="btn-ico" data-icon="undo"></span>Undo</button>
+        <button class="btn quiet" type="button" id="edit-redo" disabled><span class="btn-ico" data-icon="redo"></span>Redo</button>
+        <button class="btn" type="button" id="history-btn"><span class="btn-ico" data-icon="history"></span>History<span class="hist-count" hidden></span></button>
+      </div>
+    </div>
+    <div class="actionbar" id="actionbar" hidden>
+      <span class="sel-summary" id="sel-summary" aria-live="polite"></span>
+      <span class="ab-fill"></span>
+      <button class="btn" type="button" id="sel-move" disabled title="Move the selected images to another group (M)"><span class="btn-ico" data-icon="move"></span>Move to group…</button>
+      <button class="btn" type="button" id="sel-new" disabled title="Make a new group of the selected images (N)"><span class="btn-ico" data-icon="group-new"></span>New group</button>
+      <button class="btn quiet" type="button" id="sel-remove" disabled title="Move the selected images to “Matches nothing” (Delete). No file is deleted.">Remove from group</button>
+      <button class="btn quiet" type="button" id="sel-exclude" disabled title="The output does not write these images. No file is deleted.">Leave out</button>
+      <button class="btn quiet" type="button" id="sel-clear" disabled title="Clear the selection (Esc)">Clear</button>
+    </div>
+    <div class="stage" id="stage">
+      <div class="glist" id="glist" tabindex="0" aria-label="Groups" hidden></div>
+      <div class="newzone" id="newzone" hidden></div>
+      <div class="panel-host" id="panel"></div>
+    </div>
+    <div class="outbar" id="outbar" hidden>
+      <div class="out-main" id="out-main">
+        <fieldset class="out-fields" id="out-fields">
+          <div class="out-mode">
+            <div class="seg out-seg" role="radiogroup" aria-label="Output">
+              <label><input type="radio" name="outmode" value="copy" id="out-mode-copy"><span>Copy to folder</span></label>
+              <label><input type="radio" name="outmode" value="move" id="out-mode-move"><span>Move to folder</span></label>
+              <label><input type="radio" name="outmode" value="inPlace" id="out-mode-inplace"><span>Rename in place</span></label>
+            </div>
+            <p class="hint" id="out-mode-hint"></p>
+          </div>
+          <div class="out-dest-row" id="out-dest-row">
+            <label class="out-dest-field"><span class="sr">Destination folder</span>
+              <span class="btn-ico" data-icon="folder"></span>
+              <input type="text" id="out-dest" placeholder="Destination folder: browse, type or drop one here" spellcheck="false" autocomplete="off">
+            </label>
+            <button class="btn" type="button" id="out-browse">Browse…</button>
+          </div>
+          <label class="check out-sub"><input type="checkbox" id="out-subfolders"><span>A subfolder per group <span class="hint" id="out-subfolders-hint"></span></span></label>
+        </fieldset>
+        <button class="btn primary out-apply" type="button" id="apply-btn" disabled>Copy files</button>
+      </div>
+      <div class="out-busy" id="out-busy" hidden>
+        <div class="out-prog-wrap">
+          <div class="out-prog-text" id="out-prog-text" aria-live="polite"></div>
+          <div class="bar" id="out-prog" role="progressbar" aria-label="Output progress" aria-valuemin="0" aria-valuemax="100"><b style="width:0%"></b></div>
+        </div>
+        <button class="btn" type="button" id="out-cancel">Cancel</button>
+      </div>
+    </div>
+  </main>
+</div>
+<div class="viewer" id="viewer" hidden tabindex="-1" role="dialog" aria-modal="true" aria-label="Image viewer"></div>
+<div class="drop-veil" id="drop-veil" hidden><div><span data-icon="drop" class="veil-ico"></span><span id="drop-veil-text">Drop to add these folders</span></div></div>
+</body>
+</html>

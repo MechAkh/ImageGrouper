@@ -1,0 +1,21 @@
+[package]
+name = "igimg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Image decoding, the model input and thumbnails for ImageGrouper"
+publish = false
+
+[dependencies]
+fast_image_resize = "6.1.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp", "tga", "pnm", "ico", "qoi"] }
+jpeg-decoder = { version = "0.3.2", default-features = false }
+kamadak-exif = "0.6.2"
+lru = "0.19.0"
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.62.2", features = ["Win32_Graphics_Imaging", "Win32_System_Com", "Win32_Foundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
+
+[dev-dependencies]
+jpeg-decoder = { version = "0.3.2", default-features = false }
+tempfile = "3.27.0"

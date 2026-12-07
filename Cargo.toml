@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+# core (igcore): the engine; img (igimg): decode, model input, thumbnails;
+# embed (igembed): the model; app (imagegrouper): the Tauri shell.
+members = ["core", "img", "embed", "app"]
+
+[workspace.package]
+version = "3.0.0"
+edition = "2024"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+# Keep unwinding: a decoder that panics on a malformed file is caught per file
+# (catch_unwind) and reported as an error instead of crashing the scan.
+panic = "unwind"
+
+# The search and clustering tests run large synthetic sets.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

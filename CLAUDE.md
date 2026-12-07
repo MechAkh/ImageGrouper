@@ -1,279 +1,213 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with
-code in this repository.
+This file guides Claude Code when working in this repository.
 
-> Cross-project conventions and machine/environment facts shared with sibling
-> projects (e.g. `../DuplicateImageFinder`, `../DuplicateVideoFinder`) live in
-> the parent directory's `../CLAUDE.md`, not here. This file only covers what's
-> specific to **this** project.
-
-## What this app is *not*
-
-It is not a duplicate finder. `../DuplicateImageFinder` answers "are these the
-same file?" and is tuned to say no unless it is nearly certain. This one
-answers "do these belong in the same album?", which is a question about picture
-*content*, not pixel statistics. Don't "improve" it by importing the duplicate
-finder's descriptor or its stricter behaviour — that is exactly what v1 did,
-and it is why v1 did not work.
-
-## The v1 failure, and why it matters here
-
-v1 scored similarity from perceptual hashes + CIELAB colour layout + a local
-detail map + palette histograms. On a real dump the user reported that at 75%
-"nearly 90% were on their own", and that 60–65% both over-grouped and
-under-grouped. Both symptoms had one arithmetic cause:
-
-The `struct` block held 26% of the squared distance but, measured over 210 real
-pairs, sat between **0.64 and 0.75 for every pair of distinct photographs** —
-near-constant. A constant inside a square root is a floor on distance and so a
-ceiling on similarity:
-
-```
-d >= sqrt(0.26 * 0.687^2) = 0.350   ->   similarity <= 65%
-```
-
-Nothing but a byte-identical file could reach the default. The top third of the
-slider was unreachable, and at any *usable* setting the struct block was
-saturated, so colour alone decided every grouping — hence unrelated pictures
-with a shared colour cast grouping while the same scene shot twice did not.
-
-Two lessons that are now encoded as tests, and should not be undone:
-
-1. **A block that barely varies is worse than useless** — it eats budget *and*
-   compresses the reachable range. `test_distance_mapping_has_no_constant_floor`
-   and `test_a_different_file_can_still_reach_the_top_of_the_slider` pin this.
-2. **The calibration data said so at the time.** The v1 notes recorded
-   "same-scene 0.667 vs unrelated 0.679 — indistinguishable" and the block was
-   shipped at weight 0.26 anyway. If a measurement contradicts a design, the
-   measurement wins.
+> Image Grouper (Rust + Tauri 2, version 3.0.0), a remake of the Python app
+> (1.0.0 to 2.2.0, tag `v2.2.0`). The UI is shared with Duplicate Image
+> Finder and Duplicate Video Finder (see "App family").
 
 ## Commands
 
-```powershell
-# Setup
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-pip install pytest ruff pyright        # dev tools, not in requirements.txt
+The toolchain is Rust (rustup) with the MSVC target and the Visual Studio
+C++ build tools. Node is not needed: the UI is static HTML/CSS/JS with no
+build step. Run all commands from the project root.
 
-# Run from source
-python run.py
-
-# Test
-pytest                                 # 48 headless tests, no GUI required
-pytest tests/test_engine.py::test_agglomeration_matches_textbook_upgma
-pytest -k linkage                      # by keyword
-
-# Lint / type-check
-ruff check src tests scripts run.py --select E,F,W,B,UP,SIM,I
-pyright                                # config in [tool.pyright] in pyproject.toml
-
-# Build the Windows .exe
-python scripts\make_icon.py            # only if assets/ is missing
-pyinstaller --noconfirm --clean --distpath dist --workpath build packaging\ImageGrouper.spec
-# or just double-click build.bat, which does all of the above from a clean venv
+```bat
+:: Release build: cargo build --release -p imagegrouper --bin ImageGrouper
+:: with CARGO_TARGET_DIR=target and CARGO_BUILD_JOBS=4 unless set, then
+:: copies the exe to dist\. Ends with a pause.
+build.bat
 ```
 
-`run.py` inserts `src/` onto `sys.path` manually and PyInstaller's `pathex`
-does the same, so a new module only needs to live under `src/imggroup/`.
+```powershell
+# Tests: 167 pass, 4 ignored
+cargo test --workspace
+cargo test -p igcore        # 84 tests, 2 ignored benchmarks
+cargo test -p igembed       # 8 tests
+cargo test -p igimg         # 31 tests
+cargo test -p imagegrouper  # app library 26, tests\backend.rs 13,
+                            # tests\embed_glue.rs 3, tests\probe.rs 2 ignored
+
+# Lint and format
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
+
+# UI without the backend (mock backend)
+py -3 -m http.server 5181 --directory ui
+# then open http://127.0.0.1:5181/?mock=results
+```
+
+- Mock switches in the query string: `?mock=results,large,slow,none,fail,errors,cmderr,edited,history,blocked,collide,noattach,capped`
+  and `groups=N`. Inside the app the mock loads only with `?mock`; without
+  the backend the app shows an error page.
+- `ImageGrouper.exe --window-pos=X,Y` places the window (a test aid; the
+  window state is then neither restored nor saved).
+- No test opens a window, uses the network or touches files outside
+  temporary folders. Keep it so.
 
 ## Architecture
 
-**`engine.py` and `embedder.py` have zero GUI dependencies** and are the only
-modules covered by the test suite. Everything GUI-related (`app.py`,
-`gallery.py`, `theme.py`) is exercised only by manual/probe testing. When
-changing grouping logic, add a test rather than re-running the app by hand.
+```
+Cargo.toml        workspace: core, img, embed, app (version 3.0.0, edition 2024)
+build.bat         release build → dist\ImageGrouper.exe
+core\   igcore    engine, no GUI: discover, vector store and similarity
+                  scale, search (all pairs), cluster (complete linkage),
+                  arrange (the editable arrangement), plan (output plan),
+                  exec (never-overwrite execution), journal (history and
+                  undo), fsops, files, cache (SQLite), settings, scan
+img\    igimg     decode (jpeg-decoder, image, WIC), EXIF orientation,
+                  preprocess (the model input), thumbnails
+embed\  igembed   the DINOv2-small model (embed\model\, compiled in) on
+                  onnxruntime through the ort crate; a pool of sessions
+app\    imagegrouper   Tauri 2 app: backend.rs (all logic, no Tauri
+                  types), main.rs (commands, events, window), embed.rs
+                  (glue igimg → igembed → igcore::Embed), thumbproto.rs,
+                  paths.rs (data folder), shell.rs, args.rs, crash.rs;
+                  tests\backend.rs, tests\embed_glue.rs, tests\probe.rs
+ui\               static frontend: index.html, css\tokens.css, css\app.css,
+                  js\ (api, mock, main, sidebar, panels, results, grouplist,
+                  tile, layout, viewer, output, confirm, dom, state, format,
+                  contextmenu, dialogs, keyboard), assets\app-icon.svg
+docs\             DESIGN.md, IPC.md
+tools\make_icons\ renders ui\assets\app-icon.svg to app\icons\ (own workspace)
+```
 
-### The descriptor (`embedder.py`)
+- **igimg and igembed do not depend on each other or on igcore.** The app
+  glues them in `app\src\embed.rs` (igimg → igembed → `igcore::Embed`), and
+  `tests\embed_glue.rs` pins the glue.
+- imagegrouper is thin glue. `backend.rs` holds the logic and has no Tauri
+  types, so `tests\backend.rs` can test it end to end.
+- **`docs\IPC.md` is the UI↔backend contract.** Change it first, then both
+  sides (`app\` and `ui\`, including `ui\js\mock.js`).
+- **`docs\DESIGN.md` is the design authority**, with the measured
+  constants. When code and DESIGN.md disagree, fix one of them on purpose.
+- The model: DINOv2-small, uint8-quantised ONNX (22 MB), CPU, `ort`
+  2.0.0-rc.15 with static onnxruntime 1.31, loaded from memory. Input
+  3×224×224 (longer side to 224 with a port of Pillow's bicubic, ImageNet
+  normalisation, zero padding to a square after normalisation); the vector
+  is the L2-normalised CLS token, 384 f32. A pool of sessions with 1
+  intra-op thread each, default `min(logical cores, 8)`.
+- The similarity scale: `COSINE_FLOOR = 0.30` (`core\src\vector.rs`);
+  similarity % = (cos − 0.30) / 0.70 × 100, clamped. Slider 30..95, default
+  60.
 
-One unit-length 384-d vector per image from **DINOv2-small**, uint8 ONNX,
-bundled at `assets/dinov2-small-uint8.onnx` (22 MB) and loaded through
-onnxruntime's CPU provider. Every choice is measured — `probe/bench.py`,
-`probe/variants.py`, `probe/tune_embed.py`, `probe/centring.py` — and the
-numbers are in the module docstring and the README. Headlines:
+## App family
 
-- **DINOv2-small beat CLIP ViT-B/32** on scene albums (mAP 0.653 vs 0.549) and,
-  more importantly, separated same-album from unrelated pairs by 0.483 against
-  CLIP's 0.120. It is also 4× smaller.
-- **uint8 matches fp32 within noise** at a quarter the size; **q4 is worse**
-  (mAP 0.630) and not worth the further 7 MB.
-- **Pad to square, never centre-crop** — cropping discards 44% of a 16:9 frame.
-  Padding is applied *after* normalisation so the border is exactly zero.
-- **224px is not tunable.** The exported graph bakes in 257 position
-  embeddings; any other input size fails in the position-embedding add.
-- **Do not add mean-centring.** It looks like a clear win (AUC 0.9589 → 0.9698)
-  but that gain was measured on the same images the mean came from; on held-out
-  albums it vanished (0.9818 vs 0.9817). It also makes any two-image collection
-  score 0% — the mean sits exactly between them, so the centred vectors are
-  exact opposites. `probe/centring.py` demonstrates both.
+Image Grouper shares the UI code, the layout and the neutral tokens with
+Duplicate Image Finder (teal,
+https://github.com/MechAkh/DuplicateImageFinder) and Duplicate Video Finder
+(indigo, https://github.com/MechAkh/DuplicateVideoFinder). Only the accent,
+the name, the icon glyph and the media-specific parts differ. This app's
+`ui\` is a port of Duplicate Image Finder's. The accent here is orchid (dark
+`#E7A1ED`, light `#9E3BA5`).
 
-**Never reintroduce file size, resolution or metadata as a similarity signal** —
-the user ruled them out explicitly, and they don't survive a resize or
-re-encode. `size`/`mtime` on `ImgInfo` exist only for the cache's staleness
-check and for display. EXIF *orientation* is the one exception and is honoured,
-because it decides how the picture looks.
+- Files identical to Duplicate Image Finder's: `ui\js\state.js`,
+  `format.js`, `contextmenu.js`, `dialogs.js`, `keyboard.js`.
+- `tokens.css`: the accent set only. `app.css`: the shared part (the first
+  292 lines) unchanged, then a section "Image grouper only".
+- Media-specific here: `index.html`, `api.js`, `mock.js`, `main.js`,
+  `sidebar.js`, `panels.js`, `results.js`, `grouplist.js`, `tile.js`,
+  `layout.js`, `viewer.js`, `dom.js`, and the new `output.js`,
+  `confirm.js`.
+- Known differences:
+  - No delete path at all here. The app never deletes a user's file; the
+    only removal is the undo of its own copies.
+  - Tiles are dragged with pointer events, because Tauri's drag-drop
+    handling swallows HTML5 drag events.
+  - The output bar, the history dialog and the group edit commands exist
+    only here.
+- A change to a shared file is ported to the siblings in the same piece of
+  work, or recorded as a known difference in the CLAUDE.md files.
 
-### Scale calibration (`engine.py`)
+## Rules that must hold
 
-`COSINE_FLOOR = 0.30` rescales cosine onto the slider. It is measured: over the
-benchmark, unrelated pairs have median cosine 0.317 and same-album pairs 0.826,
-so the floor puts unrelated pairs near 0% and same-album pairs near 75%.
-`DEFAULT_THRESHOLD = 70` comes from running the real clustering at every setting
-and taking the peak pairwise F1 (0.535, against 0.459 at 75% and 0.446 at 60%) —
-see `probe/threshold.py`. Re-run it rather than nudging either constant by feel.
+- **Logic stays out of the GUI.** Engine logic goes in igcore (GUI-free,
+  tested with synthetic data); app logic goes in `backend.rs` (no Tauri
+  types, tested by `tests\backend.rs`). `main.rs` and `ui\` are checked by
+  hand only, so logic put there goes untested.
+- **Every fast path keeps its brute-force cross-check test.**
+  - Search (blocked, parallel all-pairs) against a naive loop.
+  - Clustering (greedy complete linkage over the sparse pair list) against
+    a textbook O(n³) implementation.
+  - Output plan against a naive simulator.
 
-### Search and clustering (`engine.py`)
+  The search cross-check carries a guard that the fixture really produced
+  pairs; an earlier cross-check passed by comparing two empty sets. Do not
+  weaken or delete these tests or the guard.
+- **One image per model run.** The quantised model makes a vector depend on
+  the other images of its batch (batch-1 against batch-16 cosine: min 0.87,
+  mean 0.976). A test pins it. Do not batch.
+- **Any change to the vector bumps `igembed::ALGO_VERSION`** (now 1,
+  `embed\src\lib.rs`). It names model + preprocessing + onnxruntime
+  version; bump it when any of the three changes. The cache rejects rows of
+  another version; without the bump it serves stale vectors.
+- **The constants come from measurements** (DESIGN.md): `COSINE_FLOOR`, the
+  default similarity 60 (peak pairwise F1 0.579), complete linkage, the
+  attach rule (similarity − 10), pad-not-crop, 224 px (fixed by the graph).
+  These variants were measured and rejected: mean of the patch tokens, CLS +
+  mean patch, flip test-time augmentation, neighbour smoothing, mean-centring,
+  centroid linkage, average linkage, approximate search. Do not add one again
+  without a new measurement, and update DESIGN.md with the new numbers. When
+  a measurement contradicts a design, the measurement wins.
+- **Never overwrite, never delete a user's file.** Execution uses
+  `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` (with
+  `MOVEFILE_COPY_ALLOWED` for another volume) and `CopyFileExW` with
+  `COPY_FILE_FAIL_IF_EXISTS`. A taken name gets ` (2)`, ` (3)` …; a name
+  taken by a file of the same plan goes through a temporary name
+  `.<hex>.igtmp<ext>` in the same folder. A source whose size or modified
+  time changed since the analysis is skipped. No attribute is changed. A
+  cancel never leaves a temporary name behind. The only removal is the
+  undo of a copy the app made.
+- **Undo restores exactly the recorded steps and refuses a changed file.**
+  The journal (one JSON-lines file per operation in `<data folder>\history`)
+  appends and flushes each step before the next one, so it records exactly
+  what was done. Undo walks the records backwards: a moved file goes back
+  only when it still has the recorded size and modified time and the
+  original path is free; a copy is removed only when it is unchanged and
+  its original still exists with the same size; created folders are
+  removed only when empty. Refused files stay in the entry. No redo.
+- **It is not a duplicate finder.** Similarity is about picture content.
+  File size, resolution and metadata are never a similarity signal; size
+  and modified time exist for the cache, the output checks and display.
+  EXIF orientation is honoured, because it decides how the picture looks.
+  Do not import the duplicate finders' descriptors or their stricter
+  behaviour.
+- **Results are a contact sheet that wraps, never a horizontal strip.** A
+  large group is read by scrolling down.
+- **`docs\IPC.md` first.** Every change to a command, an event, a type or
+  user-visible behaviour starts there.
+- **The cache and settings degrade silently.** A broken cache means "no
+  cache", never a failed analysis. Settings are parsed field by field and
+  written atomically.
+- **The data folder carries the marker `app-data.json`.** At start-up,
+  `AppPaths::prepare` renames a folder `ImageGrouper` without the marker
+  (the Python app's data) to `ImageGrouper.python-backup` (`-2`, `-3` …
+  when taken), and never deletes it. If the rename fails, the run uses
+  `ImageGrouper.pending`. Its tests use temporary folders only.
+- **Every code change ends with `build.bat` rebuilt.** Give the path of
+  `dist\ImageGrouper.exe` in the report.
 
-Embeddings are unit length, so `‖a − b‖² = 2 − 2·cos`: the BLAS search and the
-exact cosine metric are the same ordering in different units. `squared_limit()`
-converts between them and `test_squared_limit_agrees_with_the_distance_mapping`
-pins the conversion — if those two ever disagree the search silently drops real
-pairs.
+## Traps
 
-- `_all_pairs_within()` — chunked BLAS all-pairs. Exact, and memory-bounded by
-  the block size rather than by n. Capped at `MAX_PAIRS` links, trimmed
-  *inside* a block as well as between blocks (a small collection is one single
-  block, so a boundary-only check never fires).
-
-  **Do not re-add a projection-bounded / LSH search here.** One existed, was
-  correct, and was measured slower at every radius tried on 2400 real images
-  (0.1×, 0.6×, 0.5×). Its sliding window does not stay narrow as n grows —
-  a denser projection spans proportionally more images — so it is O(n²) too,
-  with a Python loop where this has one BLAS call.
-- `_agglomerate()` — average-linkage (UPGMA) over the near-pair graph, heap
-  driven. `sums[x][y]` holds the *total* distance over member pairs, so merging
-  is addition. Pairs beyond the search radius were never computed and are
-  charged at `radius`, a lower bound; `radius >= cutoff` is what keeps that
-  sound. `test_agglomeration_matches_textbook_upgma` cross-checks it against a
-  naive UPGMA implementation, and `test_average_linkage_refuses_to_chain` pins
-  the reason it isn't union-find.
-
-If you touch either, run `pytest -k "expansion or upgma or chain or cap"`.
-Note that `test_expansion_matches_direct_distances` carries an explicit "did the
-fixture actually produce pairs" guard, because an earlier cross-check passed
-vacuously by comparing two empty sets. Don't drop that guard.
-
-`_finalise()` orders groups (largest, then tightest) and picks each group's
-exemplar as the member nearest the cluster centre, **in float64**. In a
-two-image group both members are equidistant from the centre mathematically, but
-in float32 the two spreads differ by an ulp — enough to survive rounding and let
-noise decide which file becomes `<n>_1`.
-
-### Test fixtures
-
-The fixtures generate pictures of genuinely *different kinds* (text page, bar
-chart, sky, noise, colour bands). This is not incidental: the previous fixtures
-used one abstract generator with different seeds, which was fine against colour
-statistics but is meaningless against an embedding — six pictures of randomly
-placed coloured circles scored **81–86% alike**, because to the model they
-honestly are the same sort of thing. Same kind/different seed is the
-"same album" case; different kind is the "unrelated" case.
-
-`test_unrelated_pictures_score_below_edits_of_one` asserts a *separation*
-rather than a magic constant, because individual cross-kind pairs do sometimes
-reach the high 70s.
-
-### Feature cache (`cache.py`)
-
-SQLite, keyed on `normcase(abspath(path))` with `size` + `mtime_ns` as the
-staleness check, consumed via the `CacheLike` protocol so the engine never
-imports `cache.py`. Vectors are stored as float16 (768 bytes/image); the error
-moves a cosine by under 1e-5.
-
-`SCHEMA_VERSION` is checked against `PRAGMA user_version` on open and the table
-is **dropped** on mismatch. Bump it whenever the stored vector changes meaning:
-an old row is not merely stale, it describes the image in a representation that
-no longer exists, and reusing it would group by a mixture of two incompatible
-feature spaces. `test_rows_from_an_older_schema_are_discarded` covers it.
-
-Every method degrades to a silent no-op on any exception. `clear()` runs
-`VACUUM` in a *separate* connection outside the delete's transaction — SQLite
-cannot `VACUUM` inside one, and doing so rolls the `DELETE` back.
-
-### GUI (`app.py`, `gallery.py`, `theme.py`, `resources.py`, `shellops.py`)
-
-- `App` owns all state; work runs on background threads that post
-  `(kind, payload)` tuples onto a `queue.Queue`, polled every `POLL_MS`.
-  Progress messages are coalesced to one repaint per poll.
-- **`self.infos` is kept alive after an analysis on purpose.** That is what
-  makes the similarity slider re-group without re-reading anything — the single
-  most important interaction in the app, and now that embedding costs ~25-35
-  img/s it matters far more than it did. `_schedule_regroup` debounces it and
-  it runs on the `<ButtonRelease-1>` of the scale, not on every drag pixel.
-- **`Gallery._fit_window` must call `update_idletasks()` before measuring.** It
-  runs straight after `_render()` grids the cells, before Tk has recomputed the
-  frame's requested width — it measured 265px for a group 2656px wide. Worse,
-  pinning the canvas window to that stale width stops the frame's *actual* size
-  ever changing, so the `<Configure>` binding meant to correct it never fires
-  again and most of a group is unreachable at any scroll position. That was a
-  real shipped bug; `probe/scrollbug.py` reproduces and verifies it.
-- Groups wrap into a **contact sheet** rather than one row once the thumbnails
-  would fall below `THUMB_MIN`. Album-sized groups are the normal case now, and
-  a single row of eighty images is a 15,000px strip.
-- **The preview fills in progressively, and must stay that way.** `_render()`
-  lays out the cells (cheap) and then decodes `FILL_CHUNK` thumbnails per idle
-  tick. Decoding the whole group before returning — which is what the code did
-  when a "group" meant three edits of one photo — blocks the UI thread for as
-  long as the group is big: measured 2048ms at sixty small test images, and
-  full-size photographs in a real album would clear the ~5s at which Windows
-  paints "Not Responding" over the window. Chunked, the worst uninterrupted
-  block **plateaus at ~290ms** at every group size, with no change to total
-  time. `probe/renderperf.py` measures the right thing — the largest gap
-  between heartbeats on the event loop, not the total time to finish drawing.
-  Every slot is a fixed box, so late-arriving pictures never move anything
-  already on screen. `_reset()` bumps `_generation` *and* cancels `_fill_job`,
-  so a queued tick that loses the race still no-ops instead of writing into
-  destroyed widgets.
-- The destination is validated against the source folders with `is_inside()` in
-  both directions: writing copies into a scanned folder would feed this run's
-  output into the next analysis.
-- The caption carries the file's **containing folder** under its current name
-  (`folder_caption`/`elide_middle`). A group here is an album, and an album
-  routinely spans every source folder that was scanned, so the folder is what
-  says where a picture actually came from. The character budget scales with
-  cell width — that matters more here than in the sibling projects, because a
-  wrapped contact sheet gives each cell only `THUMB_WRAP` of width to play
-  with. `CAPTION_SPACE` was raised to reserve the room.
-- `shellops.py` has **no delete path at all**, unlike the sibling projects.
-  This app only reads sources and writes copies, so it needs no Recycle Bin
-  handling and should not grow any.
-
-### Packaging
-
-`packaging/ImageGrouper.spec` is `SPECPATH`-relative so it resolves `assets/`
-and `src/` regardless of cwd. `assets/` carries the ONNX model, so the exe stays
-self-contained with nothing to download. **UPX must not touch onnxruntime's
-native libraries** — the packed DLL loads but fails at session creation — hence
-the `upx_exclude` entries; don't remove them.
-
-## Probing
-
-`probe/` is gitignored scratch. The scripts behind every number above:
-
-| Script | Answers |
-|---|---|
-| `ceiling.py` | why v1's slider had a hard 65% ceiling |
-| `bench.py` | builds the labelled album benchmark; scores any representation |
-| `variants.py` | uint8 vs q4 vs fp16 vs fp32: size, speed, accuracy |
-| `tune_embed.py` | crop vs squash vs pad, resolution, where the time goes |
-| `centring.py` | whether centring generalises (it does not) |
-| `calibrate2.py` | the cosine distribution behind `COSINE_FLOOR` |
-| `threshold.py` | the clustering F1 sweep behind `DEFAULT_THRESHOLD` |
-| `scrollbug.py` | reproduces and verifies the gallery scroll fix |
-| `renderperf.py` | worst UI-thread block while the preview renders |
-| `drive_v2.py` | drives the real app in process, end to end |
-| `shot_app.py` | brings the app up grouped, for a PrintWindow capture |
-| `shot_paths.py` | same, but across two space-containing source folders, for the preview's folder line and the Explorer reveal |
-| `scale.py` | search timing on a large synthetic dump |
-
-**A GUI probe must never pump Tk by hand around a blocking call.** An earlier
-`shot_v2.py` drove the window with `root.update()` in a loop and then made a
-synchronous `subprocess.run` to take its own screenshot — with no message pump
-running, Windows marked the app "Not Responding" and it had to be killed. Drive
-from `after()` callbacks under a real `mainloop()` (as `shot_app.py` does), give
-the window an `AUTO_CLOSE_MS` self-destruct so a failed capture cannot strand it
-on the desktop, and take the screenshot from a *separate* process.
-
-Re-run `bench.py` before changing the model, the pooling or the preprocessing;
-re-run `threshold.py` before changing `COSINE_FLOOR` or `DEFAULT_THRESHOLD`.
+- The first `build.bat` (or any first build in a new target dir) downloads
+  the prebuilt onnxruntime static library, about 360 MB, hash-checked by
+  the `ort` build script.
+- The exe imports `MSVCP140.dll` (the Visual C++ 2015-2022 x64 runtime) and
+  `DirectML.dll` (in Windows 10 1903 and later). A PC without the VC++
+  runtime is not tested.
+- `std::fs::rename` and `std::fs::copy` replace an existing target on
+  Windows. Do not use them for an output step; use the `fsops` calls
+  above.
+- Tauri's drag-drop handling swallows HTML5 drag events in the page. Folder
+  drops come through Tauri's native drag-drop events; tile drags use pointer
+  events.
+- The search is capped at 6 million pairs (`MAX_PAIRS`,
+  `core\src\search.rs`); `Arrangement.capped` tells the UI. At the cap (for
+  example 5,000 very alike images at a low similarity) clustering takes
+  about 9 s.
+- The 2 ignored tests in `tests\probe.rs` need `IG_PROBE_DIR` set to a
+  folder of images.
+- `tools\make_icons` is its own cargo workspace with its own lock file.
+- A process started from a packaged desktop app may see a redirected
+  (MSIX-virtualised) `%APPDATA%` or `%LOCALAPPDATA%`. That is expected; do
+  not "fix" it in code.

@@ -1,0 +1,22 @@
+[package]
+name = "igcore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GUI-free engine of ImageGrouper: search, grouping, arrangement, output and undo"
+publish = false
+
+[dependencies]
+dunce = "1.0.5"
+half = "2.7.1"
+rayon = "1.12.0"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+walkdir = "2.5.0"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

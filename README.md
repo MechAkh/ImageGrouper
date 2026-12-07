@@ -1,317 +1,259 @@
 # Image Grouper
 
-Point it at a scattered image dump. It works out which pictures **belong
-together**, groups them, and copies them into one destination folder renamed
-`<group>_<number>.<ext>` — `1_1.jpg`, `1_2.jpg`, `1_3.png`, `2_1.jpg`, …
+Point it at folders of images. It works out which pictures belong together,
+shows the groups, lets you correct them, and writes them out renamed
+`<group>_<n>.<ext>`: `1_1.jpg`, `1_2.jpg`, `2_1.png`, or `Beach_1.jpg` for a
+group you named.
 
-Windows desktop app, dark UI (title bar included), single-file `.exe`, no
-Python and no internet needed to run it.
+Windows 10/11 (x64) · version 3.0.0 · MIT licence
 
-- Similarity is judged from **what is in the picture**, using a bundled
-  DINOv2 vision model — not from file size, resolution or metadata, none of
-  which survive a resize or a re-encode.
-- **Nothing is moved or deleted.** Sources are only ever read, so a run can be
-  repeated or abandoned with no consequences.
-- The similarity slider **re-groups instantly** after an analysis, without
-  re-reading a single file — so you can find the right cut for *your* dump
-  by dragging it, not by guessing up front.
+## What it does
 
-```
-┌──────────────────────────────────┬────────────────────────────────┐
-│ New name   Original      Match   │            PREVIEW             │
-│ Group 1  ·  5 files        76%   │  ┌──────┐ ┌──────┐ ┌──────┐    │
-│   1_1.jpg  IMG_4035.JPG  100.0%  │  │      │ │      │ │      │    │
-│   1_2.jpg  beach_v2.jpg   96.0%  │  └──────┘ └──────┘ └──────┘    │
-│   1_3.jpg  beach-warm.jpg 90.5%  │   1_1.jpg  1_2.jpg  1_3.jpg    │
-│ Group 2  ·  3 files        92%   │  exemplar     96%      90%     │
-└──────────────────────────────────┴────────────────────────────────┘
-```
-
----
+- **Groups by picture content.** A vision model (DINOv2-small, inside the
+  exe) compares what is in the pictures. This is an album question, not a
+  duplicate question: file size, resolution and metadata are never used.
+- **You correct the groups before anything is written.** Move images
+  between groups, make a new group, merge, split in two, dissolve, rename a
+  group, leave images out. These edits have their own Undo and Redo.
+- **Three output modes.** Copy to a folder, move to a folder, or rename in
+  place. Move and rename in place come with a warning dialog.
+- **Undo of an output, also after a restart.** Every output is recorded in a
+  history of the last 50 operations.
+- **Never overwrites, never deletes.** A name that is taken gets ` (2)`,
+  ` (3)` and so on. The only removal is the undo of the app's own copies.
+- **Many formats.** HEIC, AVIF and other formats work through Windows' own
+  codecs when the matching Store extension is installed.
 
 ## Install
 
-### Option A — download the `.exe` (easiest)
+Download `ImageGrouper.exe` from the
+[latest release](https://github.com/MechAkh/ImageGrouper/releases/latest).
 
-Grab `ImageGrouper.exe` from the
-[latest release](https://github.com/AkhilaSLL/ImageGrouper/releases/latest).
-It is a single self-contained file — the vision model is inside it — so put it
-anywhere and double-click. No installer, no Python, no admin rights, and it
-never touches the network.
+- The exe is a single file of about 62 MB; the vision model is inside. Put it
+  anywhere and double-click it. It needs no installer.
+- It needs the **Microsoft Edge WebView2 Runtime**. Windows 11 includes it.
+- It needs the **Microsoft Visual C++ 2015-2022 x64 runtime**. Most PCs
+  have it. The app is not tested on a PC without it.
+- It uses `DirectML.dll`, which ships with Windows 10 1903 and later.
+- The app uses no network at run time.
+- The exe is unsigned, so SmartScreen may warn about an unknown publisher.
+  Choose **More info**, then **Run anyway**.
 
-> Windows SmartScreen may warn about an unrecognised publisher because the
-> `.exe` is unsigned. Choose **More info → Run anyway**.
-
-### Option B — run from source
-
-```powershell
-git clone https://github.com/AkhilaSLL/ImageGrouper.git
-cd ImageGrouper
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-python run.py
-```
-
-Requires **Python 3.10+**.
-
----
-
-## Build the `.exe` yourself
-
-A Windows `.exe` must be built on Windows — PyInstaller cannot cross-compile.
-
-**One click:** double-click `build.bat`. It creates `.venv`, installs
-dependencies, generates the icon, and builds the app.
-
-**Manually:**
-
-```powershell
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-python scripts\make_icon.py                  # only if assets/ is missing
-pyinstaller --noconfirm packaging\ImageGrouper.spec
-```
-
-The result is a single standalone file: `dist\ImageGrouper.exe`.
-
----
+You can also build the exe yourself; see [Build from source](#build-from-source).
 
 ## How to use it
 
-### 1. Choose the folders to read
+1. **Add folders.** Click **Add folders** in the sidebar, or drag folders or
+   files from Explorer onto the window (a file adds its folder).
+   **Include subfolders** and **Reuse cached analysis** are under Options.
+2. **Analyse.** Click **Analyse**. The app reads every image once and gives
+   it a feature vector. The progress shows the phase, the counts and the time
+   left.
+3. **Set the similarity.** The **Similarity** slider goes from 30 % (looser)
+   to 95 % (stricter); the default is 60 %. Moving it groups again from the
+   vectors in memory, without reading any file. If you already corrected
+   groups by hand, the app asks first, because a new grouping discards those
+   edits. If the images are too alike for the chosen level, a notice asks you
+   to raise the similarity: the groups are then incomplete.
+4. **Correct the groups.** Select images and use **Move to group…**
+   (<kbd>M</kbd>), **New group** (<kbd>N</kbd>), **Remove from group**
+   (<kbd>Delete</kbd>; this deletes no file) or **Leave out** (the output does
+   not write them). You can also drag tiles between groups. A group can be
+   merged with others, split in two at its weakest link, dissolved, or
+   renamed. **Undo** and **Redo** in the toolbar take back these edits.
+5. **Decide on the images that match nothing.** Under **Images that match
+   nothing**, choose **Each in a group of its own**, **All in one group** or
+   **Leave them out**. "Attach to nearest groups" lets each such image join
+   the group it is nearest to, when that similarity is at least the slider
+   value minus 10. It is a command you choose, not part of the automatic
+   grouping.
+6. **Write the output.** Choose a mode in the output bar, a destination
+   folder for copy and move, and optionally **A subfolder per group**. A
+   confirm dialog shows what will happen first.
 
-**Drag folders straight in from Explorer**, or use **Add folder…**. Add as
-many source folders as you like; images are grouped within each folder *and*
-across all of them. Dropping a *file* adds the folder containing it. Select
-entries and press **Remove** (or <kbd>Delete</kbd>) to drop them.
+### The three output modes
 
-- **Include subfolders** toggles recursive scanning.
-- **Reuse cached features** skips re-reading files that haven't changed since
-  the last run — see [Feature cache](#feature-cache).
-
-### 2. Choose where the organised copies go
-
-Set a **destination** folder — type it, press **Browse…**, or drag a folder
-onto the destination panel. It must sit *outside* every source folder — the
-app refuses otherwise, because writing the copies into a folder it scans would
-mean the next analysis picks its own output back up.
-
-- **A subfolder per group** puts each group in `group_1\`, `group_2\`, … instead
-  of writing everything flat. The file names are the same either way.
-- **Images that match nothing** decides what happens to pictures with no
-  partner: give each its own group number (the default, so nothing is lost),
-  sweep them all into one final group, or leave them out of the copy entirely.
-
-### 3. Analyse, then tune
-
-Click **Analyse**. The button becomes **Cancel** while it runs, and the status
-bar reports live throughput and an ETA. Expect roughly **25–35 images per
-second** — every picture goes through a neural network, which is far slower
-than the colour-histogram approach this replaced and is the reason it works.
-
-Then **drag the Similarity slider**. Re-grouping runs off the features already
-in memory, so it is effectively instant and never touches the disk. Higher =
-stricter and more groups; lower = looser and fewer, larger groups.
-
-The left panel lists every group and the exact **new name** each file will be
-given, so you can see the whole result before anything is written. Selecting a
-row shows that group in the preview as a contact sheet, which fills in
-progressively — an album of fifty photographs would otherwise lock the window
-up while it decoded them all. **Double-click** a row or a thumbnail to open the
-image; **right-click** for Open, Show in Explorer and Copy full path.
-
-Each thumbnail is captioned with its new name, its current file name **and the
-folder it came from**. An album routinely spans every folder you scanned, so the
-folder is what says where a picture actually came from. Very long paths are
-shortened from the middle, keeping the drive and the deepest folders — the parts
-that actually differ.
-
-### 4. Copy
-
-**Copy N files → destination** writes every grouped image into the destination
-under its new name. It asks first, warns if existing files would be
-overwritten, and reports anything it could not copy.
-
-Your originals are untouched.
-
----
-
-## How grouping works
-
-Every image is passed through **DINOv2-small**, a self-supervised vision
-transformer, and reduced to a single unit-length 384-number vector. Similarity
-is the cosine between two such vectors, rescaled onto a usable 0–100% range:
-
-```
-similarity = clip((cos − 0.30) / (1 − 0.30), 0, 1) × 100
-```
-
-The point of an embedding rather than hand-crafted statistics is that it
-describes *what is in* a picture. Colour layout, perceptual hashes and palette
-histograms describe how an image looks **as a grid of numbers**, and that
-cannot distinguish "two photographs of the same place" from "two photographs
-with the same average colour". That is not a tuning problem — it is what those
-features are.
-
-### Why this model, and this recipe
-
-Every choice below was measured on a labelled benchmark of "albums", scored by
-mean average precision and by how far apart it pushed same-album and unrelated
-pairs. The scripts are in `probe/`.
-
-| Choice | Alternative | Result |
+| Mode | What happens to each file | Where it goes |
 |---|---|---|
-| **DINOv2-small** | CLIP ViT-B/32 | mAP **0.653** vs 0.549; separation **0.483** vs 0.120 — and 4× smaller |
-| **DINOv2-small** | the old hand-crafted descriptor | mAP 0.653 vs **0.472**; separation 0.483 vs **0.115** |
-| **uint8 weights** | fp32 / fp16 | equal within noise (mAP 0.654 vs 0.648) at a quarter of the size |
-| **uint8 weights** | q4 | q4 is genuinely worse (0.630) — 7 MB not worth it |
-| **Pad to square** | centre-crop | keeps the whole frame; mAP 0.654 vs 0.645, and faster |
-| **Raw cosine** | mean-centred cosine | centring's apparent +0.011 AUC vanished on held-out albums |
+| **Copy to folder** | Copied; the source is only read. | `<destination>\<new name>`, or `<destination>\<group folder>\<new name>` with subfolders |
+| **Move to folder** | Moved out of its folder. | As for copy |
+| **Rename in place** | Renamed where it is. | Its own folder, or `<scanned folder>\<group folder>\<new name>` with subfolders |
 
-That last row is worth spelling out, because it is the trap this project fell
-into once already. Subtracting the collection mean looked like a clear win —
-until it was measured on albums the mean had *not* been computed from, where
-the gain disappeared entirely. It also has a fatal edge case: with two images
-the mean lies exactly between them, so the centred vectors are exact opposites
-and every pair scores 0%.
+- For copy and move, the destination must not be a source folder, inside
+  one, or contain one.
+- **Move and rename in place change your source folders.** Other programs
+  that point at these files lose them. A warning dialog comes first, with the
+  numbers and some sample names, and the focus is on Cancel.
+- A file whose size or modified time changed since the analysis, or that is
+  gone, is skipped and listed.
+- **Cancel** stops after the file in hand. What was done stays done and is in
+  the history.
 
-### Clustering
+### Undo and history
 
-Groups are built by **average-linkage agglomerative clustering**: two clusters
-merge only while the *mean* distance across every pair of their members stays
-within the threshold.
+**History** lists the outputs, newest first, at most 50. The list survives a
+restart. Undo reverses the newest operation that has files left to undo:
 
-The obvious alternative — union-find over all near-enough pairs — is single
-linkage, and it chains: A joins C whenever any B happens to sit between them.
-On a loose threshold that collapses an entire dump into one enormous group.
-Averaging makes a merge answer for the whole cluster rather than for its single
-most convenient member.
+- A moved or renamed file goes back to its original path when it still has
+  the size and modified time recorded after the move, and the original path
+  is free.
+- A copy is removed when it is unchanged and its original still exists.
+- Folders that the operation created are removed when they are empty.
+- A file that does not meet these conditions is left as it is and listed as
+  refused. It stays in the history entry, so you can try the undo again.
+- There is no redo: run the output again.
 
-Within a group, files are numbered from the **exemplar** — the member closest
-to the group's centre, shown with a highlighted border — so `<group>_1` is
-always the most representative image, and the rest follow in descending
-similarity to it. Groups themselves are ordered largest first, then tightest.
+### New names and collisions
 
-### Finding near pairs
+- Groups are numbered 1, 2, 3 … from the largest group down. With "Each in a
+  group of its own", the single images continue the numbering; with "All in
+  one group", that group gets the next number.
+- A member's new name is `<group name>_<n><ext>`, counted from 1, with the
+  file's own extension.
+- A group you named keeps that name and takes no number. A name may not be
+  only digits, may not contain a character that Windows forbids in file
+  names, and may not be used by another group.
+- The numbers are worked out again after each edit, so a group can change
+  its number.
+- When a new name is already taken by another file, the output writes
+  `<group name>_<n> (2)<ext>`, then `(3)` and so on. It never overwrites. A
+  name held by a file that the same output moves away counts as free.
 
-Every pair is compared, as one BLAS matrix product per block of rows — the full
-n×n distance matrix is never built, only one strip of it at a time, so memory
-stays flat as the collection grows. Because the embeddings are unit length,
-`‖a − b‖² = 2 − 2·cos`, so that single matrix product gives the exact metric
-rather than an approximation of it.
+## How it works
 
-That is a deliberate choice, not a missing optimisation. An earlier version
-carried a projection-bounded search: since projecting onto a unit vector can
-only *shrink* a distance, sorting by one principal projection turns the search
-into a sliding window that provably keeps every true match. It was correct —
-identical pairs on 2400 real images at three radii — and **slower every single
-time**, at 0.1×, 0.6× and 0.5× the speed of just comparing everything, because
-the window widens as the projection densifies.
+- **The model.** Each image is resized so that its longer side is 224 px,
+  padded to a square (never cropped, never squashed), and run through
+  DINOv2-small, a uint8-quantised ONNX model on the CPU. The result is one
+  384-number vector per image. The app runs one image per model run, so a
+  picture always gets the same vector.
+- **Complete linkage.** Two images are similar when their vectors point the
+  same way. A group only forms when every member is at least as similar to
+  every other member as the slider says, so a group cannot grow by a chain
+  of small steps. On held-out test albums this rule beat the average linkage
+  of the Python version.
+- **Why not file size or metadata.** These say nothing about what is in the
+  picture, and they change when an image is resized or re-encoded. EXIF
+  orientation is the one exception: it is honoured, because it decides how
+  the picture looks.
 
-### Choosing a threshold
+[docs/DESIGN.md](docs/DESIGN.md) has the details and the measurements.
 
-Measured on the benchmark, by running the real clustering at each setting and
-scoring the groups against the true albums:
+## What changed since 2.2.0
 
-| Setting | Groups found | Precision | Recall | F1 |
-|---|---|---|---|---|
-| 85% | 48 | 0.487 | 0.294 | 0.367 |
-| 75% | 42 | 0.410 | 0.523 | 0.459 |
-| **70%** (default) | **36** | **0.445** | **0.670** | **0.535** |
-| 60% | 28 | 0.311 | 0.785 | 0.446 |
-| 50% | 21 | 0.207 | 0.887 | 0.335 |
+Versions 1.0.0 to 2.2.0 were a Python/tkinter app. They are in the git
+history and under the tag `v2.2.0`. Version 3.0.0 is a remake in Rust and
+Tauri 2:
 
-Rough guide: **90%+** near-identical copies only · **80%** the same picture,
-edited · **70%** the same scene or subject · **55%** the same broad kind of
-thing · **below 50%** things start running together.
+- Three output modes (copy, move, rename in place) instead of copy only.
+- Undo of an output, kept across restarts.
+- Groups can be corrected before they are written, with undo and redo of the
+  edits.
+- Complete linkage instead of average linkage. Measured on held-out albums:
+  peak pairwise F1 0.569 against 0.535 on the Python vectors. With the new
+  vectors the peak is 0.579 at similarity 60, the new default.
+- A fix: the Python app ran the model on 16 images at a time, and with the
+  quantised model a vector then depended on the other images of the batch.
+  The new app runs one image at a time, so a picture always gets the same
+  vector.
+- Faster analysis: about 44 images/s on a 16-thread PC, against 20-24 for the
+  Python app on the same files.
+- More formats through Windows' own codecs.
+- A dark and a light theme, shared with the duplicate finders.
 
-There is still no single number that is right for every dump — a folder of
-holiday photos wants a different cut from a folder of screenshots. That is why
-the slider re-groups instantly: set it by looking at the result.
+At the first start, version 3.0.0 renames the Python app's data folder to
+`ImageGrouper.python-backup` and does not delete it (see
+[Data and privacy](#data-and-privacy)).
 
-### Feature cache
+## Build from source
 
-Reading and embedding images is by far the expensive part. Vectors are stored
-in a small SQLite database keyed on *path + size + modification time*, so a
-re-run only re-embeds files that actually changed. The cache is strictly an
-optimisation: a stale row is detected by the size/mtime check rather than
-trusted, and if the database cannot be opened the app simply runs without it.
+You need:
 
-> Size and mtime are used **only** to detect a changed file, and are never a
-> similarity signal.
+- Rust (rustup) with the MSVC target;
+- the Visual Studio C++ build tools.
 
-Untick **Reuse cached features** to force a full re-read, or press
-**Clear cache** to discard it. The cache and your settings live in
-`%LOCALAPPDATA%\ImageGrouper\`.
+Node is not needed. The UI is static HTML, CSS and JavaScript with no build
+step.
 
----
+Double-click `build.bat`, or run it from a Command Prompt in the project root:
+
+```bat
+build.bat
+```
+
+It runs this command with `CARGO_TARGET_DIR=target` (and `CARGO_BUILD_JOBS=4`
+unless it is set), then copies the exe to `dist\ImageGrouper.exe`:
+
+```bat
+cargo build --release -p imagegrouper --bin ImageGrouper
+```
+
+The first build downloads the prebuilt onnxruntime static library (about
+360 MB). The `ort` build script checks its hash. The script ends with a
+`pause`, so the window stays open until you press a key.
+
+## Tests
+
+From the project root:
+
+```powershell
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
+```
+
+`cargo test --workspace` runs 167 tests; 4 are ignored (2 benchmarks, and 2
+probe tests that need `IG_PROBE_DIR`). No test opens a window, uses the
+network or touches files outside temporary folders.
+
+To work on the UI without the backend, serve `ui\` with any static server and
+open it with `?mock` in the query string:
+
+```powershell
+py -3 -m http.server 5181 --directory ui
+```
+
+Then open `http://127.0.0.1:5181/?mock=results`.
 
 ## Project layout
 
-```
-├── build.bat                       one-click Windows build
-├── run.py                          launch from a source checkout
-├── requirements.txt
-├── pyproject.toml
-├── assets/
-│   ├── app.ico, app.png
-│   └── dinov2-small-uint8.onnx     the bundled vision model (22 MB)
-├── packaging/
-│   └── ImageGrouper.spec           PyInstaller build definition
-├── scripts/
-│   └── make_icon.py                regenerates the icon artwork
-├── src/imggroup/
-│   ├── embedder.py                 preprocessing + the ONNX session
-│   ├── engine.py                   scanning, distances, clustering, copying
-│   ├── cache.py                    SQLite feature cache
-│   ├── settings.py                 settings persisted between launches
-│   ├── shellops.py                 open / reveal in Explorer
-│   ├── app.py                      main window and controller
-│   ├── dnd.py                      folders dragged in from Explorer
-│   ├── folderpanel.py              folder list, drop zone, empty state
-│   ├── gallery.py                  contact-sheet preview panel
-│   ├── theme.py                    dark ttk theme
-│   └── resources.py                assets, DPI, dark title bar, taskbar id
-└── tests/
-    └── test_engine.py              headless engine, cache and settings tests
-```
+| Folder              | Contents                                                        |
+|---------------------|-----------------------------------------------------------------|
+| `core\`             | `igcore`: the engine, no GUI (discover, vectors, search, clustering, arrangement, output plan, execution, history and undo, cache, settings) |
+| `img\`              | `igimg`: decoding, EXIF orientation, model input, thumbnails    |
+| `embed\`            | `igembed`: the DINOv2-small model on onnxruntime                |
+| `app\`              | `imagegrouper`: the Tauri 2 app and its backend                 |
+| `ui\`               | Static frontend (HTML, CSS, JavaScript)                         |
+| `docs\`             | [DESIGN.md](docs/DESIGN.md) (design and measurements), [IPC.md](docs/IPC.md) (UI and backend contract) |
+| `tools\make_icons\` | Renders the app icon                                            |
 
-## Development
+## Data and privacy
 
-```powershell
-pip install -r requirements.txt
-pip install pytest ruff
-pytest            # 48 headless tests, no GUI required
-ruff check src tests scripts run.py --select E,F,W,B,UP,SIM,I
-```
+The app keeps its data in `%LOCALAPPDATA%\ImageGrouper\`:
 
-The engine has no GUI dependencies, so `imggroup.engine` can be imported,
-tested — or scripted — on its own.
+| File or folder    | Contents                                       |
+|-------------------|------------------------------------------------|
+| `app-data.json`   | Marks the folder as this app's                 |
+| `settings.json`   | Settings                                       |
+| `vectors.sqlite3` | Vector cache                                   |
+| `history\`        | One record per output operation, for Undo      |
+| `crash.log`       | Crash log, written only on a crash             |
 
----
+- The cache is keyed by path, size and modified time, so a new analysis
+  runs the model only on the files that changed. It is safe to delete: a missing or
+  broken cache only makes the next analysis slower. **Clear** under Options
+  empties it, and **Reuse cached analysis** turns it off.
+- The Python versions used a folder of the same name. At start-up, a folder
+  without `app-data.json` is renamed to `ImageGrouper.python-backup` (`-2`,
+  `-3` … when that name is taken). Nothing is deleted.
+- Nothing leaves the PC. The model runs locally and the app uses no network.
 
-## Notes
+## Sibling apps
 
-- Supported formats: JPG, PNG, GIF, BMP, TIFF, WEBP, PPM/PGM, TGA.
-- Output extensions are **lower-cased**, so a dump holding both `.JPG` and
-  `.jpg` comes out consistent.
-- EXIF **orientation** is honoured, because it decides how a picture looks. No
-  other metadata is read anywhere.
-- Unreadable or corrupt files are skipped and counted in the status bar;
-  slightly damaged JPEGs are decoded as far as they will go. One bad file never
-  takes down the batch it was read in.
-- Decoding runs on a thread pool one batch ahead of the model, so reading and
-  inference overlap. There is a progress bar, live throughput and ETA, and a
-  working Cancel button.
-- Window size, split position, destination, threshold and options are saved on
-  exit and restored next launch. Source folders deliberately are not — each
-  launch starts with nothing queued up.
-- The title bar follows the app's dark theme on Windows 10/11; older builds
-  that don't support the DWM attributes keep the default frame.
+[Duplicate Image Finder](https://github.com/MechAkh/DuplicateImageFinder)
+and [Duplicate Video Finder](https://github.com/MechAkh/DuplicateVideoFinder)
+share the UI of this app. Those two find copies of the same file; this one
+finds pictures that belong in the same album.
 
-## License
+## Licence
 
-[MIT](LICENSE) — the bundled DINOv2 model is released by Meta under
-[Apache 2.0](https://github.com/facebookresearch/dinov2/blob/main/LICENSE).
+[MIT](LICENSE).

@@ -1,0 +1,115 @@
+/* Colour tokens. Dark is the default; light and system override.
+   Text pairs are checked for WCAG AA (4.5:1) on their surfaces. */
+:root {
+  color-scheme: dark;
+  --bg: #0E1014;          /* window ground, list background */
+  --panel: #14171C;       /* sidebar, toolbars, tile caption */
+  --surface: #1A1E25;     /* group cards, dialogs */
+  --surface-2: #222731;   /* buttons, chips, inputs hover */
+  --surface-3: #2A303C;   /* hover of surface-2 */
+  --border: #2B313C;
+  --border-strong: #3A4150;
+  --text: #E7E9EE;        /* 15.6:1 on --surface */
+  --text-2: #A7AEBB;      /* 7.4:1 on --surface */
+  --text-3: #8F97A5;      /* 5.6:1 on --surface, 4.9:1 on --surface-2 */
+  /* Accent: orchid (Image Grouper). Every other token is the video finder's. */
+  --accent: #E7A1ED;      /* primary action fill, focus ring, slider; 7.7:1 on --surface-2 */
+  --on-accent: #2E0F33;   /* 8.7:1 on --accent, 10.3:1 on --accent-hover */
+  --accent-hover: #EFB6F3;
+  --accent-soft: #33183A; /* selected folder, selected tile caption */
+  --accent-soft-text: #F2C9F5; /* 10.8:1 on --accent-soft */
+  --danger: #D93A40;      /* Delete fill; #fff on it is 4.9:1 */
+  --danger-hover: #C2323A;  /* darker on hover keeps #fff above 4.5:1 */
+  --on-danger: #FFFFFF;
+  --tick: #FF7A70;        /* ticked tile ring, visible on dark */
+  --exact-bg: #0F2E27; --exact-fg: #5BD8B5; --exact-br: #1F5A4B;
+  --similar-bg: #1D2747; --similar-fg: #B1C2FF; --similar-br: #33458A;
+  --cut-bg: #3A2A12; --cut-fg: #F5B866; --cut-br: #6B4C1C;
+  --best-bg: #E7E9EE; --best-fg: #0E1014;
+  --warn-bg: #33240F; --warn-br: #6B4C1C; --warn-fg: #F5D19C; --warn-strong: #FFE2B8;
+  --error-fg: #FF9A92;
+  --scrim: rgba(6, 7, 10, .66);
+  --media-scrim: rgba(10, 12, 16, .78);
+  --shadow: 0 18px 50px rgba(0, 0, 0, .5);
+  --thumb-empty: #1F242D;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #EEF0F3;
+  --panel: #FFFFFF;
+  --surface: #FFFFFF;
+  --surface-2: #F1F3F6;
+  --surface-3: #E4E7EC;
+  --border: #D9DDE3;
+  --border-strong: #C2C8D1;
+  --text: #171A20;        /* 17:1 on white */
+  --text-2: #444C59;      /* 8.6:1 */
+  --text-3: #5A6270;      /* 6.2:1 on white, 5.7:1 on --surface-2 */
+  --accent: #9E3BA5;      /* white on it 5.8:1; 5.0:1 as text on --bg */
+  --on-accent: #FFFFFF;
+  --accent-hover: #84308B; /* white on it 7.6:1 */
+  --accent-soft: #F6E4F8;
+  --accent-soft-text: #7A2C82; /* 6.9:1 on --accent-soft */
+  --danger: #C62F35;
+  --danger-hover: #A9262B;
+  --on-danger: #FFFFFF;
+  --tick: #C62F35;
+  --exact-bg: #DDF4EC; --exact-fg: #0A6A52; --exact-br: #A8DCCB;
+  --similar-bg: #E3E9FF; --similar-fg: #2A43A8; --similar-br: #B9C7F5;
+  --cut-bg: #FFF0DB; --cut-fg: #8A4B00; --cut-br: #F0CD99;
+  --best-bg: #171A20; --best-fg: #FFFFFF;
+  --warn-bg: #FFF3DF; --warn-br: #F0CD99; --warn-fg: #6E3D00; --warn-strong: #4F2C00;
+  --error-fg: #B3261E;
+  --scrim: rgba(20, 24, 32, .42);
+  --media-scrim: rgba(10, 12, 16, .72);
+  --shadow: 0 18px 50px rgba(20, 24, 32, .18);
+  --thumb-empty: #E4E7EC;
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    color-scheme: light;
+    --bg: #EEF0F3;
+    --panel: #FFFFFF;
+    --surface: #FFFFFF;
+    --surface-2: #F1F3F6;
+    --surface-3: #E4E7EC;
+    --border: #D9DDE3;
+    --border-strong: #C2C8D1;
+    --text: #171A20;
+    --text-2: #444C59;
+    --text-3: #5A6270;
+    --accent: #9E3BA5;
+    --on-accent: #FFFFFF;
+    --accent-hover: #84308B;
+    --accent-soft: #F6E4F8;
+    --accent-soft-text: #7A2C82;
+    --danger: #C62F35;
+    --danger-hover: #A9262B;
+    --on-danger: #FFFFFF;
+    --tick: #C62F35;
+    --exact-bg: #DDF4EC; --exact-fg: #0A6A52; --exact-br: #A8DCCB;
+    --similar-bg: #E3E9FF; --similar-fg: #2A43A8; --similar-br: #B9C7F5;
+    --cut-bg: #FFF0DB; --cut-fg: #8A4B00; --cut-br: #F0CD99;
+    --best-bg: #171A20; --best-fg: #FFFFFF;
+    --warn-bg: #FFF3DF; --warn-br: #F0CD99; --warn-fg: #6E3D00; --warn-strong: #4F2C00;
+    --error-fg: #B3261E;
+    --scrim: rgba(20, 24, 32, .42);
+    --media-scrim: rgba(10, 12, 16, .72);
+    --shadow: 0 18px 50px rgba(20, 24, 32, .18);
+    --thumb-empty: #E4E7EC;
+  }
+}
+
+:root {
+  --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --mono: var(--font); /* the brief allows only the Segoe UI stack */
+  --r-sm: 5px; --r: 7px; --r-lg: 10px; --r-xl: 14px;
+  --dur: 140ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur: 0ms; }
+}

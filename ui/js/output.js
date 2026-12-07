@@ -120,6 +120,10 @@ export function initOutput(app) {
 
   function confirmPlan(plan, req) {
     const m = MODES[plan.mode];
+    if (!plan.files && plan.unchanged) {
+      return confirmBox({ title: "Nothing to do", text: "Every image already has its new name and place.",
+        cancelText: "Close", noOk: true }).then(() => false);
+    }
     if (plan.blocked) {
       return confirmBox({
         title: `The files cannot be ${m.done.toLowerCase()}`, warn: plan.blocked, body: planBody(plan, req),

@@ -35,6 +35,8 @@ pub struct OutputReport {
     /// Move and in place: the new path of each file that moved, for
     /// [`crate::files::FileTable::set_path`].
     pub new_paths: Vec<(FileId, PathBuf)>,
+    /// The files counted in `done`, in the order they were done.
+    pub done_ids: Vec<FileId>,
     /// The history could not be written: the run stopped at once.
     pub journal_error: Option<String>,
 }
@@ -144,6 +146,7 @@ pub fn execute(
                             ));
                         } else {
                             rep.done += 1;
+                            rep.done_ids.push(s.file_id);
                         }
                     }
                     if !s.hop {
@@ -166,6 +169,17 @@ pub fn execute(
         }
     }
     Ok(rep)
+}
+
+impl OutputReport {
+    /// The files the output wrote (IPC.md "Output modes"): those it copied,
+    /// moved or renamed, and the unchanged files of `plan` (they already
+    /// have their new name and place). Skipped and failed files are not.
+    pub fn written_ids(&self, plan: &OutputPlan) -> Vec<FileId> {
+        let mut v = self.done_ids.clone();
+        v.extend(plan.files.iter().filter(|f| f.unchanged).map(|f| f.file_id));
+        v
+    }
 }
 
 /// One ordinary step: check the source, copy or move, verify.
@@ -327,6 +341,7 @@ mod tests {
                 mode,
                 destination: dest.map(Path::to_path_buf),
                 subfolders,
+                file_ids: None,
                 seed: 99,
             },
             &RealFs,
@@ -571,6 +586,7 @@ mod tests {
                 mode: OutputMode::InPlace,
                 destination: None,
                 subfolders: false,
+                file_ids: None,
                 seed: 1,
             },
             &RealFs,
@@ -918,5 +934,180 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         perm.set_readonly(false);
         fs::set_permissions(fsops::long_path(&src), perm).unwrap();
+    }
+
+    // ---- writing part of the arrangement --------------------------------
+
+    /// A plain oracle over a file table: the lowest id is the exemplar,
+    /// every other member matches 90.
+    struct TableOracle<'a>(&'a FileTable);
+
+    impl crate::arrange::Oracle for TableOracle<'_> {
+        fn describe(&self, members: &[FileId]) -> crate::arrange::Description {
+            let ex = members.iter().copied().min().unwrap_or(0);
+            crate::arrange::Description {
+                exemplar: ex,
+                matches: members
+                    .iter()
+                    .map(|&m| (m, if m == ex { 100.0 } else { 90.0 }))
+                    .collect(),
+                cohesion: if members.len() > 1 { 90.0 } else { 100.0 },
+            }
+        }
+        fn path_key(&self, id: FileId) -> String {
+            fsops::path_key(&self.0.get(id).unwrap().path)
+        }
+        fn ext(&self, id: FileId) -> String {
+            self.0
+                .get(id)
+                .unwrap()
+                .path
+                .extension()
+                .map(|e| format!(".{}", e.to_string_lossy()))
+                .unwrap_or_default()
+        }
+    }
+
+    /// Plans (with a selection) and runs one output; marks its files
+    /// written in `a`.
+    fn write_part(
+        a: &mut crate::arrange::Arrangement,
+        t: &FileTable,
+        h: &mut History,
+        dest: &Path,
+        ids: Option<Vec<FileId>>,
+    ) -> Run {
+        let o = TableOracle(t);
+        let view = a.view(&o);
+        let plan = plan_output(
+            &view,
+            t,
+            &OutputRequest {
+                mode: OutputMode::Copy,
+                destination: Some(dest.to_path_buf()),
+                subfolders: true,
+                file_ids: ids,
+                seed: 5,
+            },
+            &RealFs,
+        );
+        assert_eq!(plan.blocked, None);
+        let mut w = h
+            .begin(plan.mode, plan.destination.as_deref(), &plan.source_folders)
+            .unwrap();
+        let expected = |id: FileId| t.get(id).map(|r| (r.size, r.mtime_ns));
+        let rep = execute(
+            &plan,
+            &expected,
+            &mut w,
+            &|_, _, _| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        a.mark_written(&view, &rep.written_ids(&plan), rep.op_id, &o);
+        Run { plan, rep }
+    }
+
+    /// Group 1's first three members, then the rest (copy, subfolders on):
+    /// `1_1`..`1_3`, then `1_4`, `1_5` in the same folder, no ` (2)` name;
+    /// the undo of each output brings exactly its files back.
+    #[test]
+    fn a_selection_then_the_rest_continue_the_names() {
+        use crate::arrange::{Arrangement, GroupKind};
+        use crate::model::LonerRule;
+        use crate::plan::NONE_SELECTED;
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let out = dir.path().join("out");
+        let mut files = Vec::new();
+        for k in 0..6 {
+            let p = src.join(format!("p{k}.jpg"));
+            write(&p, &format!("body-{k}"));
+            files.push((p, src.clone()));
+        }
+        let t = table(&files);
+        let o = TableOracle(&t);
+        let all: Vec<FileId> = (0..6).collect();
+        let mut a = Arrangement::from_clusters(vec![vec![0, 1, 2, 3, 4]], &all, LonerRule::Own, &o);
+        let v0 = a.view(&o);
+        let g1 = v0.groups[0].clone();
+        assert_eq!(g1.name, "1");
+        let order: Vec<FileId> = g1.members.iter().map(|m| m.file_id).collect();
+        let mut h = History::open(&dir.path().join("h"));
+
+        let mut pick = order[..3].to_vec();
+        pick.extend([5, 5, 77]); // 5 is the single: written too; 77 unknown
+        let r1 = write_part(&mut a, &t, &mut h, &out, Some(pick));
+        assert_eq!((r1.plan.file_count(), r1.plan.left_out), (4, 1));
+        assert_eq!(r1.rep.done, 4);
+        let v = a.view(&o);
+        assert_eq!(v.written.len(), 4);
+        let g = v.groups.iter().find(|g| g.id == g1.id).unwrap();
+        assert_eq!(
+            (g.kind, g.name.as_str(), g.written),
+            (GroupKind::Group, "1", 3)
+        );
+        let names: Vec<&str> = g.members.iter().map(|m| m.new_name.as_str()).collect();
+        assert_eq!(names, ["1_4.jpg", "1_5.jpg"]);
+
+        // A selection of written files only: blocked.
+        let p = plan_output(
+            &v,
+            &t,
+            &OutputRequest {
+                mode: OutputMode::Copy,
+                destination: Some(out.clone()),
+                subfolders: true,
+                file_ids: Some(vec![order[0]]),
+                seed: 1,
+            },
+            &RealFs,
+        );
+        assert_eq!(p.blocked.as_deref(), Some(NONE_SELECTED));
+        assert_eq!(p.left_out, 1);
+
+        let r2 = write_part(&mut a, &t, &mut h, &out, None);
+        assert_eq!((r2.rep.done, r2.plan.renamed_for_collision), (2, 0));
+        assert!(a.view(&o).groups.is_empty(), "everything is written");
+        let got: Vec<String> = tree(&out).into_keys().collect();
+        assert_eq!(
+            got,
+            [
+                "group_1\\",
+                "group_1\\1_1.jpg",
+                "group_1\\1_2.jpg",
+                "group_1\\1_3.jpg",
+                "group_1\\1_4.jpg",
+                "group_1\\1_5.jpg",
+                "group_2\\",
+                "group_2\\2_1.jpg",
+            ]
+        );
+        assert!(tree(&out).keys().all(|k| !k.contains(" (")));
+        for (k, &id) in order.iter().enumerate() {
+            let body = fs::read(out.join("group_1").join(format!("1_{}.jpg", k + 1))).unwrap();
+            assert_eq!(body, format!("body-{id}").as_bytes());
+        }
+
+        // Undo the second output: exactly its two files come back.
+        let u = h.undo_latest().unwrap();
+        let mut back = u.put_back.clone();
+        back.sort_unstable();
+        assert_eq!(back, {
+            let mut w = order[3..].to_vec();
+            w.sort_unstable();
+            w
+        });
+        a.unwrite(&u.put_back, u.op_id, &o);
+        let v = a.view(&o);
+        let g = v.groups.iter().find(|g| g.id == g1.id).unwrap();
+        let names: Vec<&str> = g.members.iter().map(|m| m.new_name.as_str()).collect();
+        assert_eq!(names, ["1_4.jpg", "1_5.jpg"]);
+        // Undo the first: the arrangement is as it was.
+        let u = h.undo_latest().unwrap();
+        assert_eq!(u.put_back.len(), 4);
+        a.unwrite(&u.put_back, u.op_id, &o);
+        assert_eq!(a.view(&o), v0);
+        assert!(!out.exists());
     }
 }

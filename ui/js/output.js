@@ -33,12 +33,57 @@ export function initOutput(app) {
   const prog = $("#out-prog");
   const progText = $("#out-prog-text");
   const cancelBtn = $("#out-cancel");
+  const scopeAll = $("#out-scope-all");
+  const scopeSel = $("#out-scope-selection");
+  const scopeSelLabel = $("#out-scope-selection-label");
+  const scopeHint = $("#out-scope-hint");
 
   let planning = false;
   let running = null; // { opId, mode, request }
   let undoing = false;
+  let scope = "all";  // "all" | "selection"; not saved in the settings
 
   const mode = () => state.settings?.outputMode || "copy";
+
+  // ---------- the scope: everything not written yet, or the selection ----------
+  let writableOf = null, writableFor = null; // the writable file ids of state.results (cached per arrangement)
+  function writable() {
+    if (writableFor !== state.results) {
+      writableFor = state.results;
+      writableOf = new Set();
+      for (const s of state.results?.groups || []) {
+        if (s.kind === "group" || s.kind === "loners") for (const m of s.members) if (!m.omitted) writableOf.add(m.id);
+      }
+    }
+    return writableOf;
+  }
+  /** { ids: the selection as sent, n: how many of them the output would write }. */
+  function selection() {
+    const ids = state.results ? app.selectionIds() : new Set();
+    const w = writable();
+    let n = 0;
+    for (const id of ids) if (w.has(id)) n++;
+    return { ids, n };
+  }
+  scopeAll.addEventListener("change", () => { if (scopeAll.checked) { scope = "all"; render(); } });
+  scopeSel.addEventListener("change", () => { if (scopeSel.checked) { scope = "selection"; render(); } });
+
+  /** The quick path ("Write selected…", Ctrl+Enter with a selection): scope Selection, then the main flow. */
+  function writeSelected() {
+    if (!selection().ids.size) { toast({ text: "Select images or tick groups to write them." }); return; }
+    scope = "selection";
+    render();
+    startOutput();
+  }
+
+  // Ctrl+Enter = the main button. Capture phase: Enter alone on a tile opens the viewer.
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+    if (document.querySelector("dialog[open]") || document.querySelector("body > .menu") || bar.hidden) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!applyBtn.disabled) startOutput();
+  }, true);
 
   for (const r of modeRadios) r.addEventListener("change", () => { if (r.checked) app.changeSetting({ outputMode: r.value }); });
   dest.addEventListener("input", () => app.changeSetting({ destination: dest.value }));
@@ -69,6 +114,7 @@ export function initOutput(app) {
     mode: mode(),
     destination: mode() === "inPlace" ? null : (state.settings.destination || "").trim() || null,
     subfolders: !!state.settings.subfolders,
+    fileIds: scope === "selection" ? [...selection().ids] : null,
   });
 
   // ---------- the plan and its confirm ----------
@@ -76,6 +122,7 @@ export function initOutput(app) {
     const r = state.results;
     if (!r || running || planning || state.scanning) return;
     const req = request();
+    if (req.fileIds && !req.fileIds.length) { toast({ text: "Select images or tick groups to write them." }); return; }
     if (req.mode !== "inPlace" && !req.destination) {
       toast({ text: "Choose the folder to write the groups to first." });
       dest.focus();
@@ -115,7 +162,10 @@ export function initOutput(app) {
         h("span", { class: "dlg-main to", title: s.to }, req.mode === "inPlace" && !req.subfolders ? baseName(s.to) : s.to))),
       plan.files > plan.samples.length ? h("li", { class: "dlg-sub" }, `and ${formatCount(plan.files - plan.samples.length)} more`) : null) : null;
     const warns = (plan.warnings || []).map((w) => h("p", { class: "dlg-text plan-warn" }, w));
-    return [dl, samples, ...warns];
+    const left = plan.leftOut ? h("p", { class: "dlg-text plan-left" },
+      `${plural(plan.leftOut, "selected image is", "selected images are")} left out: excluded, already written or not written by the loner rule.`) : null;
+    const leave = plan.files ? h("p", { class: "dlg-text" }, "The written images leave the window, so you can go on grouping the rest.") : null;
+    return [dl, samples, left, ...warns, leave];
   }
 
   function confirmPlan(plan, req) {
@@ -134,7 +184,7 @@ export function initOutput(app) {
       return confirmBox({ title: "Nothing to do", text: plan.unchanged ? "Every image already has its new name and place." : "There is no image to write.",
         cancelText: "Close", noOk: true }).then(() => false);
     }
-    const n = plural(plan.files, "file", "files");
+    const n = req.fileIds ? plural(plan.files, "selected file", "selected files") : plural(plan.files, "file", "files");
     if (plan.mode === "copy") {
       return confirmBox({ title: `Copy ${n}?`, text: "The copies get their new names. Your originals are not touched.",
         body: planBody(plan, req), okText: `Copy ${n}`, wide: true });
@@ -168,7 +218,8 @@ export function initOutput(app) {
     const run = running;
     running = null;
     cancelBtn.disabled = false;
-    try { const r = await api.getResults(); if (r) app.applyResults(r); } catch { /* the report still shows */ }
+    // the written files leave the page; the selection is spent
+    try { const r = await api.getResults(); if (r) app.applyAfterOutput(r, true); } catch { /* the report still shows */ }
     set({ outputBusy: false, historyCount: rep.historyDepth });
     render();
     await showReport(rep, run);
@@ -182,10 +233,12 @@ export function initOutput(app) {
     const title = rep.cancelled
       ? `Stopped after ${plural(rep.done, "file", "files")}`
       : rep.done ? `${m.done} ${plural(rep.done, "file", "files")}` : `No file was ${m.done.toLowerCase()}`;
+    const written = rep.done + rep.unchanged;
     const lines = [
       rep.destination ? h("p", { class: "dlg-text" }, rep.mode === "copy" ? `The copies are in ${rep.destination}.` : `The files are in ${rep.destination}.`) : null,
       rep.mode === "inPlace" && rep.done ? h("p", { class: "dlg-text" }, "The files have their new names in their own folders.") : null,
       rep.unchanged ? h("p", { class: "dlg-text" }, `${plural(rep.unchanged, "file already had its", "files already had their")} new name and place.`) : null,
+      written ? h("p", { class: "dlg-text" }, `${plural(written, "image was", "images were")} written and left the window. Group the rest and write them later; Undo brings these back.`) : null,
       rep.cancelled ? h("p", { class: "dlg-text" }, "What was done before you stopped stays done, and Undo can take it back.") : null,
       left ? h("p", { class: "dlg-text" }, `${plural(left, "file was", "files were")} not touched:`) : null,
       left ? h("ul", { class: "dlg-list dlg-scroll" },
@@ -239,7 +292,8 @@ export function initOutput(app) {
       set({ outputBusy: false });
     }
     if (!rep) return false;
-    try { const r = await api.getResults(); if (r) app.applyResults(r); } catch { /* the report still shows */ }
+    // the files the undo put back are on the page again
+    try { const r = await api.getResults(); if (r) app.applyAfterOutput(r); } catch { /* the report still shows */ }
     set({ historyCount: rep.historyDepth });
     await showUndoReport(rep);
     return true;
@@ -334,16 +388,44 @@ export function initOutput(app) {
     if (document.activeElement !== dest) dest.value = s.destination || "";
     subf.checked = !!s.subfolders;
     $("#out-subfolders-hint").textContent = md === "inPlace" ? "inside each analysed folder" : "inside the destination";
-    const n = r ? r.outputCount : 0;
-    applyBtn.textContent = planning ? "Working out the plan…" : `${MODES[md].verb} ${plural(n, "file", "files")}`;
+    const sel = selection();
+    // Selection is chosen only while something is selected, unless it is chosen already
+    scopeSel.disabled = !sel.ids.size && scope !== "selection";
+    const selTip = scopeSel.disabled ? "Select images or tick groups to write only those." : "Write only the selected images and the ticked groups.";
+    scopeSel.title = selTip; scopeSelLabel.title = selTip;
+    scopeAll.checked = scope === "all";
+    scopeSel.checked = scope === "selection";
+    const verb = MODES[md].verb;
+    let n, label, hintText, need = false;
+    if (scope === "selection") {
+      n = sel.n;
+      label = n ? `${verb} ${plural(n, "selected file", "selected files")}` : `${verb} selected files`;
+      if (!sel.ids.size) { hintText = "Select images or tick groups to write them."; need = true; }
+      else if (!n) { hintText = "None of the selected images can be written."; need = true; }
+      else {
+        const k = sel.ids.size - n;
+        hintText = k ? `${formatCount(k)} of the selection ${k === 1 ? "is" : "are"} left out.` : "Only these; the rest stay for later.";
+      }
+    } else {
+      n = r ? r.outputCount : 0;
+      label = `${verb} ${plural(n, "file", "files")}`;
+      hintText = r?.writtenCount ? `Every image not written yet.` : "Every image in the groups.";
+    }
+    scopeHint.textContent = hintText;
+    scopeHint.title = hintText;
+    scopeHint.classList.toggle("need", need);
+    applyBtn.textContent = planning ? "Working out the plan…" : label;
+    applyBtn.title = need ? hintText : `${label} (Ctrl+Enter)`;
     applyBtn.disabled = !r || !n || planning || !!running || undoing || state.scanning;
     fields.disabled = !!running || undoing || state.scanning;
+    scopeAll.disabled = fields.disabled;
+    if (fields.disabled) scopeSel.disabled = true;
     busyRow.hidden = !running;
     $("#out-main").hidden = !!running;
   }
 
   subscribe((k) => {
-    if (k.has("settings") || k.has("results") || k.has("scanning") || k.has("outputBusy")) render();
+    if (k.has("settings") || k.has("results") || k.has("ticked") || k.has("scanning") || k.has("outputBusy")) render();
   });
   render();
 
@@ -353,6 +435,7 @@ export function initOutput(app) {
       await api.onOutputFinished(onFinished);
     },
     openHistory,
+    writeSelected,
     setDestination,
     destVisible: () => !bar.hidden && !destRow.hidden && !running,
   };

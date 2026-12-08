@@ -23,9 +23,12 @@ otherwise a missing backend shows an error page, never fake results.
 An **analysis** reads the folders and gives every image a feature vector.
 The **arrangement** is how those images are put into groups: first by the
 engine at the current similarity, then changed by the user (move files,
-merge, split, rename). The **output** writes the arrangement to disk in one
-of three modes, and every output operation is recorded in a **history** so
-that it can be undone, also after a restart.
+merge, split, rename). The **output** writes the arrangement, or a
+selected part of it, to disk in one of three modes, and every output
+operation is recorded in a **history** so that it can be undone, also after
+a restart. Files that an output wrote are **written**: they leave the
+window, so the user can go on grouping the rest (see "Writing part of the
+arrangement").
 
 ## Types
 
@@ -106,6 +109,7 @@ type Group = {
   members: Member[];         // exemplar first, then match descending, then path
   cohesion: number;          // 0..100, one decimal: the mean match of the members (a single: 100)
   edited: boolean;           // the user changed its members
+  written: number;           // files already written under this group's name in this arrangement (not in `members`); 0 when none
 };
 
 type Summary = {
@@ -117,6 +121,7 @@ type Summary = {
   grouped: number;           // images inside them
   loners: number;            // images that match nothing
   excluded: number;          // images the user left out
+  written: number;           // images already written by an output of this arrangement
   elapsedMs: number;         // of the analysis
 };
 
@@ -131,6 +136,7 @@ type Arrangement = {
   groups: Group[];           // kind "group" first (largest first, then the tighter one), then "single" (or the one "loners" group)
   excluded: number[];        // file ids the user left out of the output
   omitted: number[];         // LonerRule "omit": the images that match nothing (shown under "Matches nothing", written nowhere); else []
+  written: number[];         // file ids already written by an output of this arrangement: in no group, not shown
   summary: Summary;
   errors: ScanError[];       // at most 2,000 entries
   errorCount: number;
@@ -150,6 +156,7 @@ type OutputRequest = {
   mode: OutputMode;
   destination: string | null; // required for "copy" and "move"; ignored for "inPlace"
   subfolders: boolean;
+  fileIds: number[] | null;   // null: every file the arrangement would write; an array: only these (see "Writing part of the arrangement")
 };
 
 type PlanSample = { fileId: number; from: string; to: string };
@@ -158,6 +165,7 @@ type OutputPlan = {
   mode: OutputMode;
   files: number;              // files that will be copied, moved or renamed
   unchanged: number;          // inPlace: files that already have their new name and place
+  leftOut: number;            // fileIds that cannot be written and are not in the plan: excluded, omitted, already written or unknown; 0 for fileIds null
   foldersToCreate: number;
   renamedForCollision: number;// files that get " (2)", " (3)" … because the name is taken
   samples: PlanSample[];      // at most 6, for the confirm dialog
@@ -232,7 +240,7 @@ changes groups by hand is one step for `undo_edit`.
 
 | Command | Args | Notes |
 |---|---|---|
-| `set_similarity` | `{ similarity: number, discardEdits: boolean }` | Groups again from the vectors in memory; reads no file. When the arrangement is `edited` and `discardEdits` is false it rejects with the exact message `edited`: the UI then asks, and calls again with `true`. Clears the edit history. Also stored in `Settings`. |
+| `set_similarity` | `{ similarity: number, discardEdits: boolean }` | Groups again from the vectors in memory; reads no file. Only the files that are not written are regrouped. When the arrangement is `edited` and `discardEdits` is false it rejects with the exact message `edited`: the UI then asks, and calls again with `true`. Clears the edit history. Also stored in `Settings`. |
 | `set_loners` | `{ rule: LonerRule }` | Changes only how images that match nothing are shown and written. Keeps edits. Also stored in `Settings`. |
 | `move_files` | `{ fileIds: number[], target: MoveTarget }` | Moves the files to the target. A group left with one image becomes a loner; a group left empty disappears. Moving a loner or an excluded file into a group is the way to add it. |
 | `merge_groups` | `{ groupIds: number[] }` | 2 or more groups become one: the first id keeps its name and identity. |
@@ -248,7 +256,7 @@ changes groups by hand is one step for `undo_edit`.
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `preview_output` | `{ request: OutputRequest }` | `OutputPlan` | Works out the plan against the disk as it is now and changes nothing. The UI shows it in the confirm dialog. |
-| `apply_output` | `{ request: OutputRequest }` | `{ opId: number }` | Starts the output in the background: `output-progress` events, then one `output-finished`. Rejects when the plan is `blocked`, when nothing is to do, or while an analysis or another output runs. The UI calls it only after the confirm dialog (for "move" and "inPlace": the warning dialog). |
+| `apply_output` | `{ request: OutputRequest }` | `{ opId: number }` | Starts the output in the background: `output-progress` events, then one `output-finished`. Rejects when the plan is `blocked`, when nothing is to do, or while an analysis or another output runs. The plan is worked out again here; it must match what `preview_output` showed for the same request on an unchanged disk. The UI calls it only after the confirm dialog (for "move" and "inPlace": the warning dialog). |
 | `cancel_output` | – | `null` | Stops after the file in hand. What was done stays done and is in the history. |
 | `get_history` | – | `HistoryEntry[]` | Newest first, at most 50. Survives a restart. |
 | `undo_output` | – | `UndoReport` | Undoes the newest operation that has files left to undo (see "Undo"). Rejects when there is none, or while an analysis or an output runs. Can take seconds for thousands of files: show a busy state. |
@@ -279,7 +287,9 @@ changes groups by hand is one step for `undo_edit`.
 - A member's new name is `<group name>_<n><.ext>`: `n` counts from 1 in the
   member order, and the extension is the file's own, unchanged.
 - A group the user named keeps that name and takes no number: the numbered
-  groups count on without a gap.
+  groups count on without a gap (except over numbers that have written
+  files; see "Writing part of the arrangement", which also changes `n` for
+  a group with written files).
 - `Member.newName` is the name the output asks for. When that name is taken
   at the destination, the output writes `<group name>_<n> (2)<.ext>` (then
   `(3)` …) and never overwrites; `OutputPlan.renamedForCollision` counts
@@ -302,11 +312,62 @@ changes groups by hand is one step for `undo_edit`.
 - A file whose size or modified time changed since the analysis, or that is
   gone, is skipped ("changed since the analysis", "not found").
 - After `move` and `inPlace`, `FileEntry.path`, `name` and `folder` of the
-  files that moved are the new ones; call `get_results` again. The
-  arrangement stays, so the output can be undone and run again.
+  files that moved are the new ones; call `get_results` again.
+- Every file the output copied, moved or renamed, and with `inPlace` every
+  file that was `unchanged`, becomes **written** (see below) and leaves
+  the groups. Skipped and failed files stay where they were.
 - The UI shows a warning dialog before `move` and `inPlace` (the source
   folders change; other programs that point at these files lose them), with
   the plan's numbers and samples, focus on Cancel.
+
+## Writing part of the arrangement
+
+The user can write a selection, take those files out of the way, and go on
+grouping the rest; a later output of the rest must fit with what was
+written before.
+
+- `OutputRequest.fileIds` names the files to write. The plan holds only
+  those of them that the arrangement would write (in a group, a single or
+  the loners group, not excluded, not omitted, not written yet); the
+  others are counted in `OutputPlan.leftOut`. When none is left, the plan
+  is `blocked` ("None of the selected images can be written."). `null`
+  writes everything that is not written yet, as before.
+- The UI's selection for this: the selected tiles plus every member of the
+  groups whose header is ticked.
+- A written file is in `Arrangement.written`, in no group and in no other
+  list, and the page does not show it. `Summary.written` counts them and
+  `Group.written` counts those of each group.
+- **Names stay unique across outputs.** Within one arrangement, every
+  written file keeps the name prefix and the index `n` it was written with:
+  - A group with written files keeps its name: its number is pinned and no
+    longer follows the size order, and the remaining members count on
+    after the highest index written under that name (`1_1`…`1_3` written,
+    the rest become `1_4`, `1_5` …). The same holds for a name the user
+    typed.
+  - A numbered group never takes a number that has written files under it,
+    unless it is the group that holds them: numbering skips those numbers.
+    This holds also after `set_similarity`, which regroups the remaining
+    files only (the written ones keep their names and stay out).
+  - Renaming a group to a name that has written files under it counts on
+    after them; `rename_group` does not reject it.
+  - `folderName` follows the name, so with `subfolders` the rest of a group
+    lands in the same subfolder as its first part.
+  - A group with written files stays a group (kind "group") even when one
+    image or none is left on the page: one remaining image does not become
+    a loner, and a group with none left is kept, hidden (not in
+    `Arrangement.groups`), so that an undo can put its files back into it
+    and new images can still be moved into it by name. It disappears only
+    when its written files are all undone and it is empty, or on
+    `set_similarity` (new group ids; its names stay reserved).
+  - A new analysis starts a new arrangement with nothing written; files
+    already on disk are then handled by the collision rule (` (2)`).
+- `undo_edit` and `redo_edit` never bring a written file back, and never
+  change the names of written files.
+- `undo_output` of an operation of this arrangement makes the files it put
+  back (restored or, for copy, whose copy was removed) not written again:
+  each one returns to the group it was written from if that group still
+  exists, else to "matches nothing". Its index is free again. Files that
+  the undo refused stay written.
 
 ## Undo
 
@@ -325,7 +386,8 @@ in the reverse order of the recorded steps:
   undo can be tried again; an entry with `remaining` 0 can no longer be
   undone.
 - When the undone files belong to the current arrangement, their
-  `FileEntry` paths go back too; call `get_results` again.
+  `FileEntry` paths go back too, and they are no longer written (see
+  "Writing part of the arrangement"); call `get_results` again.
 - There is no redo: run the output again.
 
 ## Events (`listen(name, e => e.payload)`)

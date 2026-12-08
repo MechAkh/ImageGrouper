@@ -117,6 +117,13 @@
           </div>
           <label class="check out-sub"><input type="checkbox" id="out-subfolders"><span>A subfolder per group <span class="hint" id="out-subfolders-hint"></span></span></label>
         </fieldset>
+        <div class="out-scope" id="out-scope">
+          <div class="seg out-scope-seg" role="radiogroup" aria-label="What to write" aria-describedby="out-scope-hint">
+            <label id="out-scope-all-label"><input type="radio" name="outscope" value="all" id="out-scope-all" checked><span>All</span></label>
+            <label id="out-scope-selection-label"><input type="radio" name="outscope" value="selection" id="out-scope-selection"><span>Selection</span></label>
+          </div>
+          <p class="hint" id="out-scope-hint"></p>
+        </div>
         <button class="btn primary out-apply" type="button" id="apply-btn" disabled>Copy files</button>
       </div>
       <div class="out-busy" id="out-busy" hidden>

@@ -125,7 +125,8 @@ function buildView(a) {
     outputCount += members.length;
     if (g.kind === "group") {
       groups.push({ key: `g${g.id}`, kind: "group", gid: g.id, name: g.name, folderName: g.folderName,
-        custom: !!g.custom, cohesion: g.cohesion, edited: !!g.edited, members });
+        custom: !!g.custom, cohesion: g.cohesion, edited: !!g.edited, members,
+        written: g.written || 0, nextName: nextName(g) });
     } else {
       if (g.kind === "loners") lonerGroup = g;
       lonerMembers.push(...members);
@@ -140,7 +141,8 @@ function buildView(a) {
   groups.push({ key: "loners", kind: "loners", gid: lonerGroup ? lonerGroup.id : null,
     name: lonerGroup ? lonerGroup.name : null, folderName: lonerGroup ? lonerGroup.folderName : null,
     custom: lonerGroup ? !!lonerGroup.custom : false, cohesion: null, edited: false, rule: a.loners, members: lonerMembers,
-    canAttach: lonerMembers.length > 0 && nGroups > 0 });
+    canAttach: lonerMembers.length > 0 && nGroups > 0,
+    written: lonerGroup ? lonerGroup.written || 0 : 0, nextName: lonerGroup ? nextName(lonerGroup) : null });
   const excluded = [];
   for (const id of a.excluded) { const f = files.get(id); if (f) excluded.push(memberView(f, null, null)); }
   groups.push({ key: "excluded", kind: "excluded", gid: null, name: null, folderName: null, custom: false,
@@ -150,7 +152,17 @@ function buildView(a) {
     groups, summary: a.summary, errors: a.errors, errorCount: a.errorCount, capped: !!a.capped,
     edited: !!a.edited, editUndoDepth: a.editUndoDepth || 0, editRedoDepth: a.editRedoDepth || 0,
     historyDepth: a.historyDepth || 0, fileCount: a.files.length, outputCount,
+    writtenCount: (a.written || []).length,
   };
+}
+
+/** The first new name of a group without its extension ("1_4"): where its members count on from. */
+function nextName(g) {
+  const first = g.members[0];
+  if (!first) return null;
+  const n = first.newName;
+  const i = n.lastIndexOf(".");
+  return i > 0 ? n.slice(0, i) : n;
 }
 
 /** The arrangement of the last completed analysis as the view model; null before the first one. */

@@ -391,6 +391,9 @@ pub struct UndoReport {
     /// in the order they ran: apply them in order to the file table
     /// ([`crate::files::FileTable::apply_moves`]).
     pub reversed: Vec<(PathBuf, PathBuf)>,
+    /// The file ids (of the analysis that ran the output) this undo put
+    /// back: moved files restored, copies removed.
+    pub put_back: Vec<FileId>,
 }
 
 /// The history folder.
@@ -634,6 +637,7 @@ impl History {
                             rep.reversed.push((to, from));
                             if first_index.get(&file_id) == Some(&i) {
                                 rep.restored += 1;
+                                rep.put_back.push(file_id);
                             }
                         }
                         Err(e) => {
@@ -668,6 +672,7 @@ impl History {
                         Ok(()) => {
                             mark(&mut out, &mut j, i).map_err(|e| e.to_string())?;
                             rep.removed += 1;
+                            rep.put_back.push(file_id);
                         }
                         Err(e) => {
                             rep.failed.push((to.clone(), e.to_string()));

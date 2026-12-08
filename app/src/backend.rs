@@ -12,6 +12,7 @@
 //! completed analysis replaces the arrangement and its edit history, never
 //! the output history.
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,7 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use igcore::FileId;
 use igcore::arrange::{Arrangement, GroupKind, MoveTarget, View};
 use igcore::cache::Cache;
-use igcore::cluster::{EngineAttacher, EngineOracle, group};
+use igcore::cluster::{EngineAttacher, EngineOracle, group, group_subset};
 use igcore::files::FileTable;
 use igcore::journal::History;
 use igcore::model::{
@@ -169,6 +170,8 @@ pub struct Group {
     pub cohesion: f64,
     /// The user changed its members.
     pub edited: bool,
+    /// Files already written under this group's name (not in `members`).
+    pub written: usize,
 }
 
 /// `Summary`.
@@ -191,6 +194,8 @@ pub struct Summary {
     pub loners: u64,
     /// Images the user left out.
     pub excluded: u64,
+    /// Images already written by an output of this arrangement.
+    pub written: u64,
     /// Time of the analysis.
     pub elapsed_ms: u64,
 }
@@ -215,6 +220,8 @@ pub struct ArrangementDto {
     pub excluded: Vec<u32>,
     /// Rule "omit": the images that match nothing.
     pub omitted: Vec<u32>,
+    /// File ids already written by an output of this arrangement.
+    pub written: Vec<u32>,
     /// The counts.
     pub summary: Summary,
     /// At most 2,000 errors.
@@ -255,6 +262,8 @@ pub struct OutputPlanDto {
     pub files: usize,
     /// In place: files that already have their new name and place.
     pub unchanged: usize,
+    /// Selected files that cannot be written and are not in the plan.
+    pub left_out: usize,
     /// Folders the output creates.
     pub folders_to_create: usize,
     /// Files that get a " (2)" name.
@@ -553,6 +562,10 @@ struct State {
     regroup_generation: u64,
     /// `set_similarity` calls still working out their groups.
     regrouping: usize,
+    /// Output operation id → the analysis it wrote from, for the outputs
+    /// of this launch: the undo of such an operation makes its files of the
+    /// current arrangement not written again.
+    ops: HashMap<u64, u64>,
 }
 
 impl State {
@@ -635,10 +648,21 @@ pub fn parse_output_request(v: &Value) -> Result<OutputRequest, String> {
         .get("subfolders")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let file_ids = match v.get("fileIds") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(a)) => Some(
+            a.iter()
+                .map(|x| x.as_u64().and_then(|n| u32::try_from(n).ok()))
+                .collect::<Option<Vec<u32>>>()
+                .ok_or_else(|| "The list of images to write is not valid.".to_string())?,
+        ),
+        Some(_) => return Err("The list of images to write is not valid.".into()),
+    };
     Ok(OutputRequest {
         mode,
         destination,
         subfolders,
+        file_ids,
         seed: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -687,6 +711,7 @@ fn arrangement_dto(c: &Current, history_depth: usize) -> ArrangementDto {
         grouped: real.iter().map(|g| g.members.len() as u64).sum(),
         loners: view.loners.len() as u64,
         excluded: view.excluded.len() as u64,
+        written: view.written.len() as u64,
         elapsed_ms: c.elapsed_ms,
     };
     let groups = view
@@ -710,6 +735,7 @@ fn arrangement_dto(c: &Current, history_depth: usize) -> ArrangementDto {
                 .collect(),
             cohesion: g.cohesion,
             edited: g.edited,
+            written: g.written,
         })
         .collect();
     ArrangementDto {
@@ -721,6 +747,7 @@ fn arrangement_dto(c: &Current, history_depth: usize) -> ArrangementDto {
         groups,
         excluded: view.excluded.clone(),
         omitted: view.omitted.clone(),
+        written: view.written.clone(),
         summary,
         errors: c.errors.clone(),
         error_count: c.error_count,
@@ -737,6 +764,7 @@ fn plan_dto(plan: &OutputPlan) -> OutputPlanDto {
         mode: plan.mode,
         files: plan.file_count(),
         unchanged: plan.unchanged(),
+        left_out: plan.left_out,
         folders_to_create: plan.mkdirs.len(),
         renamed_for_collision: plan.renamed_for_collision,
         samples: plan
@@ -1143,7 +1171,7 @@ impl Backend {
         discard_edits: bool,
     ) -> Result<ArrangementDto, String> {
         let similarity = similarity.clamp(MIN_SIMILARITY, MAX_SIMILARITY);
-        let (generation, scan_id, store, files, rule) = {
+        let (generation, scan_id, store, remaining) = {
             let mut st = self.lock();
             if let Some(why) = st.busy() {
                 return Err(why.into());
@@ -1153,30 +1181,32 @@ impl Backend {
             if regrouping == 0 && c.arrangement.is_edited() && !discard_edits {
                 return Err(EDITED.into());
             }
-            let parts = (
-                c.scan_id,
-                Arc::clone(&c.store),
-                Arc::clone(&c.files),
-                c.arrangement.loner_rule(),
-            );
+            let parts = (c.scan_id, Arc::clone(&c.store), c.arrangement.remaining());
             st.regroup_generation += 1;
             st.regrouping += 1;
-            (st.regroup_generation, parts.0, parts.1, parts.2, parts.3)
+            (st.regroup_generation, parts.0, parts.1, parts.2)
         };
         self.update_settings(|s| s.similarity = similarity);
+        // Only the files that are not written are grouped again.
         let built = catch_unwind(AssertUnwindSafe(|| {
-            engine_arrangement(&store, &files, similarity, rule)
+            group_subset(&store, &remaining, f64::from(similarity))
         }));
         let depth = self.history_depth();
         let mut st = self.lock();
         st.regrouping = st.regrouping.saturating_sub(1);
-        let (arrangement, capped) = built.map_err(|e| panic_text(e.as_ref()))?;
+        let grouping = built.map_err(|e| panic_text(e.as_ref()))?;
         let newest = st.regroup_generation == generation;
         let c = st.current.as_mut().ok_or(NO_RESULT)?;
         if newest && c.scan_id == scan_id {
-            c.arrangement = arrangement;
+            let store = Arc::clone(&c.store);
+            let files = Arc::clone(&c.files);
+            let oracle = EngineOracle {
+                store: &store,
+                files: &files,
+            };
+            c.arrangement.regroup(grouping.clusters, &oracle);
             c.similarity = similarity;
-            c.capped = capped;
+            c.capped = grouping.capped;
         }
         Ok(arrangement_dto(c, depth))
     }
@@ -1226,19 +1256,20 @@ impl Backend {
 
     /// `undo_edit`.
     pub fn undo_edit(&self) -> Result<ArrangementDto, String> {
-        self.edit(|a, _, _| a.undo().map_err(|e| e.0))
+        self.edit(|a, o, _| a.undo(o).map_err(|e| e.0))
     }
 
     /// `redo_edit`.
     pub fn redo_edit(&self) -> Result<ArrangementDto, String> {
-        self.edit(|a, _, _| a.redo().map_err(|e| e.0))
+        self.edit(|a, o, _| a.redo(o).map_err(|e| e.0))
     }
 
     // ---- output ------------------------------------------------------
 
     /// The plan of `request` against the disk now, and what the output
-    /// needs to run it.
-    fn plan(&self, request: &OutputRequest) -> Result<(OutputPlan, Arc<FileTable>), String> {
+    /// needs to run it: the file table and the view it was planned from
+    /// (the names that the written files keep).
+    fn plan(&self, request: &OutputRequest) -> Result<(OutputPlan, Arc<FileTable>, View), String> {
         let st = self.lock();
         if let Some(why) = st.busy() {
             return Err(why.into());
@@ -1251,7 +1282,7 @@ impl Backend {
         let files = Arc::clone(&c.files);
         drop(st);
         let plan = plan_output(&view, &files, request, &RealFs);
-        Ok((plan, files))
+        Ok((plan, files, view))
     }
 
     /// `preview_output`: changes nothing.
@@ -1266,7 +1297,7 @@ impl Backend {
         request: &OutputRequest,
         events: Arc<dyn OutputEvents>,
     ) -> Result<OutputStarted, String> {
-        let (plan, files) = self.plan(request)?;
+        let (plan, files, view) = self.plan(request)?;
         if let Some(why) = &plan.blocked {
             return Err(why.clone());
         }
@@ -1299,6 +1330,7 @@ impl Backend {
             }
         };
         let op_id = journal.op_id();
+        self.lock().ops.insert(op_id, scan_id);
         if let Some(d) = &plan.destination {
             let d = path_text(d);
             self.update_settings(|s| {
@@ -1315,7 +1347,7 @@ impl Backend {
         let me = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name(format!("output-{op_id}"))
-            .spawn(move || me.output_thread(scan_id, plan, files, journal, cancel, events));
+            .spawn(move || me.output_thread(scan_id, plan, files, &view, journal, cancel, events));
         match spawned {
             Ok(_) => Ok(OutputStarted { op_id }),
             Err(e) => {
@@ -1325,11 +1357,13 @@ impl Backend {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn output_thread(
         &self,
         scan_id: u64,
         plan: OutputPlan,
         files: Arc<FileTable>,
+        view: &View,
         mut journal: igcore::journal::JournalWriter,
         cancel: Arc<AtomicBool>,
         events: Arc<dyn OutputEvents>,
@@ -1402,7 +1436,8 @@ impl Backend {
                         ),
                     });
                 }
-                // Move and in place: the file table follows the files.
+                // Move and in place: the file table follows the files. The
+                // files written leave the arrangement, with their names.
                 let mut st = self.lock();
                 if let Some(c) = st.current.as_mut().filter(|c| c.scan_id == scan_id) {
                     let table = Arc::make_mut(&mut c.files);
@@ -1412,6 +1447,14 @@ impl Backend {
                             table.set_path(*id, to.clone());
                         }
                     }
+                    let store = Arc::clone(&c.store);
+                    let table = Arc::clone(&c.files);
+                    let oracle = EngineOracle {
+                        store: &store,
+                        files: &table,
+                    };
+                    c.arrangement
+                        .mark_written(view, &r.written_ids(&plan), op_id, &oracle);
                 } else {
                     for (id, to) in &r.new_paths {
                         if let Some(old) = files.get(*id).map(|f| f.path.clone()) {
@@ -1489,8 +1532,21 @@ impl Backend {
         };
         {
             let mut st = self.lock();
+            let of_current = st.ops.get(&report.op_id).copied();
             if let Some(c) = st.current.as_mut() {
                 Arc::make_mut(&mut c.files).apply_moves(&report.reversed);
+                // The files of an output of this arrangement that the undo
+                // put back are no longer written.
+                if of_current == Some(c.scan_id) {
+                    let store = Arc::clone(&c.store);
+                    let table = Arc::clone(&c.files);
+                    let oracle = EngineOracle {
+                        store: &store,
+                        files: &table,
+                    };
+                    c.arrangement
+                        .unwrite(&report.put_back, report.op_id, &oracle);
+                }
             }
             st.undoing = false;
         }
@@ -1687,7 +1743,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.destination, None);
+        assert_eq!(r.file_ids, None);
         assert!(parse_output_request(&json!({"mode": "delete"})).is_err());
+        let r = parse_output_request(&json!({"mode": "copy", "fileIds": [3, 1]})).unwrap();
+        assert_eq!(r.file_ids, Some(vec![3, 1]));
+        let r = parse_output_request(&json!({"mode": "copy", "fileIds": null})).unwrap();
+        assert_eq!(r.file_ids, None);
+        assert!(parse_output_request(&json!({"mode": "copy", "fileIds": [-1]})).is_err());
+        assert!(parse_output_request(&json!({"mode": "copy", "fileIds": "1"})).is_err());
     }
 
     #[test]
@@ -1715,6 +1778,7 @@ mod tests {
             mode: OutputMode::InPlace,
             files: 1,
             unchanged: 0,
+            left_out: 0,
             folders_to_create: 0,
             renamed_for_collision: 0,
             samples: vec![],
@@ -1725,6 +1789,7 @@ mod tests {
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["mode"], "inPlace");
         assert!(v.get("foldersToCreate").is_some());
+        assert!(v.get("leftOut").is_some());
         assert!(v.get("renamedForCollision").is_some());
     }
 }

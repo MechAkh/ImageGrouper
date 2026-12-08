@@ -52,9 +52,15 @@ pub struct OutputRequest {
     pub destination: Option<PathBuf>,
     /// A subfolder per group.
     pub subfolders: bool,
+    /// `None`: every file the view would write; `Some`: only these (IPC.md
+    /// "Writing part of the arrangement").
+    pub file_ids: Option<Vec<FileId>>,
     /// Seed of the temporary names (any value; the app may pass the time).
     pub seed: u64,
 }
+
+/// The block reason of a selection with nothing to write.
+pub const NONE_SELECTED: &str = "None of the selected images can be written.";
 
 /// Copy or move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,8 +131,12 @@ pub struct OutputPlan {
     pub destination: Option<PathBuf>,
     /// The source folders (the roots of the files), for the history.
     pub source_folders: Vec<PathBuf>,
-    /// Every file of the view, in view order.
+    /// Every file of the view (of the selection, when the request names
+    /// files), in view order.
     pub files: Vec<PlannedFile>,
+    /// Selected files that are not in the plan: excluded, omitted, written
+    /// or unknown. 0 when the request names no files.
+    pub left_out: usize,
     /// The operations, in execution order.
     pub steps: Vec<Step>,
     /// Folders to create first, parents before children.
@@ -225,12 +235,35 @@ pub fn plan_output(
             .filter(|d| !d.as_os_str().is_empty())
             .map(|d| display_path(d)),
     };
+    // The selection: the requested files that the view writes.
+    let selected: Option<HashSet<FileId>> = request.file_ids.as_ref().map(|ids| {
+        let want: HashSet<FileId> = ids.iter().copied().collect();
+        view.groups
+            .iter()
+            .flat_map(|g| &g.members)
+            .map(|m| m.file_id)
+            .filter(|id| want.contains(id) && files.get(*id).is_some())
+            .collect()
+    });
+    let left_out = match (&request.file_ids, &selected) {
+        (Some(ids), Some(sel)) => ids
+            .iter()
+            .copied()
+            .collect::<HashSet<FileId>>()
+            .len()
+            .saturating_sub(sel.len()),
+        _ => 0,
+    };
     let mut plan = OutputPlan {
         mode,
         destination: destination.clone(),
         source_folders: roots.clone(),
+        left_out,
         ..OutputPlan::default()
     };
+    if selected.as_ref().is_some_and(HashSet::is_empty) {
+        return blocked(plan, NONE_SELECTED);
+    }
     if mode != OutputMode::InPlace {
         let Some(dest) = &destination else {
             return blocked(plan, "Choose a destination folder.");
@@ -258,6 +291,9 @@ pub fn plan_output(
     let mut items: Vec<Item> = Vec::new();
     for g in &view.groups {
         for m in &g.members {
+            if selected.as_ref().is_some_and(|s| !s.contains(&m.file_id)) {
+                continue;
+            }
             let Some(f) = files.get(m.file_id) else {
                 continue;
             };
@@ -622,16 +658,19 @@ pub(crate) mod tests {
                             file_id: *id,
                             exemplar: i == 0,
                             match_pct: 100.0,
+                            index: i as u32 + 1,
                             new_name: (*name).to_string(),
                         })
                         .collect(),
                     cohesion: 100.0,
                     edited: false,
+                    written: 0,
                 })
                 .collect(),
             excluded: vec![],
             omitted: vec![],
             loners: vec![],
+            written: vec![],
             rule: LonerRule::Own,
             edited: false,
             undo_depth: 0,
@@ -644,6 +683,7 @@ pub(crate) mod tests {
             mode,
             destination: dest.map(PathBuf::from),
             subfolders,
+            file_ids: None,
             seed: 1,
         }
     }
@@ -907,6 +947,7 @@ pub(crate) mod tests {
                 mode,
                 destination: Some(PathBuf::from("D:\\out")),
                 subfolders: false,
+                file_ids: None,
                 seed: case as u64,
             };
             let plan = plan_output(&v, &t, &r, &fs);

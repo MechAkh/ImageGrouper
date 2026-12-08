@@ -19,6 +19,14 @@ const LONER_TEXT = {
   omit: "Not written (left out by the rule).",
 };
 
+/** "+3 written": images of this group that an earlier output wrote (they are not on the page). */
+function writtenChip(s) {
+  if (!s.written) return null;
+  const n = s.written;
+  const tip = `${plural(n, "image of this group was", "images of this group were")} already written; the rest count on from ${s.nextName || "the next number"}.`;
+  return h("span", { class: "gwritten", title: tip, "aria-label": tip }, `+${formatCount(n)} written`);
+}
+
 function secTitle(s) {
   const n = formatCount(s.members.length);
   if (s.kind === "loners") return `Matches nothing (${n})`;
@@ -30,7 +38,7 @@ export class GroupList {
   /**
    * scroller: the scrolling element. ctx: { isSel(id), isGroupSel(gid), groupSelCount(),
    * collapsed(key), toggleCollapse(key), rename(gid, name) → Promise<bool>,
-   * split(gid), dissolve(gid), merge(), attachLoners(), selectGroup(gid, on),
+   * split(gid), dissolve(gid), merge(), attachLoners(), selectGroup(gid, on), writeSelected(),
    * tileClick(tile, e), tileOpen(tile), tileMenu(tile, x, y), tilePointerDown(tile, e) }
    */
   constructor(scroller, ctx, tileMax) {
@@ -230,7 +238,7 @@ export class GroupList {
     const s = this.sections[i];
     const g = this.groups[i];
     const mx = this.mx;
-    return [s.key, s.kind, s.name, s.custom, s.edited, s.cohesion, s.rule, !!s.canAttach, s.members.length, g.members.length, mx.cols, mx.tileW,
+    return [s.key, s.kind, s.name, s.custom, s.edited, s.cohesion, s.rule, !!s.canAttach, s.written || 0, s.nextName, s.members.length, g.members.length, mx.cols, mx.tileW,
       g.members.map((m) => tileSig(m, s, mx)).join(";")].join("\u0001");
   }
 
@@ -279,7 +287,7 @@ export class GroupList {
   buildHead(s) {
     const c = this.ctx;
     if (s.kind === "group") {
-      const tick = h("input", { type: "checkbox", class: "gsel", "aria-label": `Select group ${s.name} for Merge`, title: "Select this group for Merge" });
+      const tick = h("input", { type: "checkbox", class: "gsel", "aria-label": `Tick group ${s.name} to merge or write it`, title: "Tick this group to merge it with others or to write it" });
       tick.checked = c.isGroupSel(s.gid);
       tick.addEventListener("change", () => c.selectGroup(s.gid, tick.checked));
       const title = h("h3", { class: "gtitle", tabindex: "0", title: `${s.custom ? "Named by you" : "Numbered"}. Click or press F2 to rename.` }, s.name);
@@ -287,6 +295,10 @@ export class GroupList {
       title.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === "F2") { e.preventDefault(); e.stopPropagation(); this.startRename(s.gid); } });
       const merge = h("button", { class: "btn small gmerge", type: "button", hidden: true }, icon("merge", 14), "Merge");
       merge.addEventListener("click", () => c.merge());
+      const write = h("button", { class: "btn small gwrite", type: "button", hidden: true,
+        title: "Write the selected images and the ticked groups now (Ctrl+Enter)" }, "Write selected…");
+      write.hidden = !c.isGroupSel(s.gid);
+      write.addEventListener("click", () => c.writeSelected());
       const split = h("button", { class: "btn quiet small", type: "button", title: "Split this group in two at its weakest link" }, icon("split", 14), "Split in two");
       split.addEventListener("click", () => c.split(s.gid));
       const dissolve = h("button", { class: "btn quiet small", type: "button", title: "Send every image of this group to “Matches nothing”. No file is deleted." }, icon("dissolve", 14), "Dissolve");
@@ -297,8 +309,9 @@ export class GroupList {
         h("span", { class: "gsub" }, plural(s.members.length, "image", "images")),
         h("span", { class: "gsub gcoh", title: "Cohesion: the mean match of the images to the exemplar" }, `${formatPercent(s.cohesion)} cohesion`),
         s.edited ? h("span", { class: "gedited", title: "You changed the images of this group" }, "Edited") : null,
+        writtenChip(s),
         s.custom ? h("span", { class: "gsub gfolder", title: "The subfolder name when “A subfolder per group” is on" }, s.folderName) : null,
-        h("span", { class: "gactions" }, merge, split, dissolve));
+        h("span", { class: "gactions" }, write, merge, split, dissolve));
       this.syncMerge(head, s);
       return head;
     }
@@ -318,6 +331,7 @@ export class GroupList {
     attach?.addEventListener("click", () => c.attachLoners());
     return h("header", { class: "ghead" },
       h("div", { class: "gname" }, h("h3", { class: "gtitle" }, secTitle(s))),
+      s.kind === "loners" && s.rule === "together" ? writtenChip(s) : null,
       h("span", { class: "gsub gnote" }, sub),
       h("span", { class: "gactions" }, attach, toggle));
   }
@@ -336,6 +350,8 @@ export class GroupList {
     const tick = head?.querySelector(".gsel");
     if (tick) tick.checked = this.ctx.isGroupSel(s.gid);
     if (head) this.syncMerge(head, s);
+    const write = head?.querySelector(".gwrite");
+    if (write) write.hidden = !this.ctx.isGroupSel(s.gid);
   }
 
   syncTiles(el) {

@@ -39,6 +39,10 @@ const app = {
     saveSettings();
   },
   applyResults(r) { results.applyResults(r, true); },
+  /** After an output (clear: the selection too) or an undo of one: written files leave or come back. */
+  applyAfterOutput(r, clear = false) { results.applyAfterOutput(r, clear); },
+  selectionIds() { return results.selectionIds(); },
+  writeSelected() { return output.writeSelected(); },
   regroup(v) { return results.regroup(v); },
   setLoners(rule) { return results.setLoners(rule); },
   openHistory() { return output.openHistory(); },

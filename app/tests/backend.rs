@@ -113,6 +113,7 @@ fn output(mode: OutputMode, dest: Option<&Path>, subfolders: bool) -> OutputRequ
         mode,
         destination: dest.map(Path::to_path_buf),
         subfolders,
+        file_ids: None,
         seed: 7,
     }
 }
@@ -195,6 +196,7 @@ fn an_analysis_gives_the_arrangement() {
         "groups",
         "excluded",
         "omitted",
+        "written",
         "summary",
         "errors",
         "errorCount",
@@ -479,8 +481,11 @@ fn move_output_and_its_undo_update_the_paths() {
         assert!(Path::new(&f.path).is_file());
         assert_eq!(f.folder, dest.to_string_lossy());
     }
-    // The ids, the groups and the thumbnails stay.
-    assert_eq!(after.groups.len(), a.groups.len());
+    // Every file is written: no group is shown. The ids and the thumbnails
+    // stay.
+    assert!(after.groups.is_empty());
+    assert_eq!(after.written.len(), 11);
+    assert_eq!(after.summary.written, 11);
     let t = b.thumb_now(&format!("/{}/{}", a.scan_id, a.files[3].id), Some("w=300"));
     assert_eq!(t.status, 200);
     // The cache follows the files: a new analysis of the destination
@@ -494,6 +499,8 @@ fn move_output_and_its_undo_update_the_paths() {
     assert_eq!(u.remaining, 0);
     let back = b.results().unwrap();
     assert_eq!(back.files, a.files, "the original paths are back");
+    assert_eq!(back.groups, a.groups, "the same groups come back");
+    assert!(back.written.is_empty());
     assert!(listing(&dest).is_empty());
     assert_eq!(listing(&env.src()).len(), 12);
 }
@@ -509,17 +516,18 @@ fn in_place_output_and_its_undo() {
     assert_eq!(rep.done, 11);
     assert_eq!(rep.destination, None);
     let after = b.results().unwrap();
-    for g in &after.groups {
+    for g in &a.groups {
         for m in &g.members {
             let f = after.files.iter().find(|f| f.id == m.file_id).unwrap();
             assert_eq!(f.name, m.new_name);
             assert!(Path::new(&f.path).is_file());
         }
     }
-    // Run again: nothing to do.
+    // Run again: every file is written, nothing to do.
+    assert_eq!(after.written.len(), 11);
     let again = b.preview_output(&req).unwrap();
     assert_eq!(again.files, 0);
-    assert_eq!(again.unchanged, 11);
+    assert!(again.blocked.is_some());
     assert!(b.apply_output(&req, Recorder::new()).is_err());
 
     let u = b.undo_output().unwrap();
@@ -558,13 +566,164 @@ fn a_new_analysis_keeps_the_output_history_and_clears_the_edits() {
     let env = Env::new();
     let (b, a) = analysed(&env, 85);
     let dest = env.tmp.path().join("copies");
-    run_output(&b, &output(OutputMode::Copy, Some(&dest), false));
     b.move_files(&[a.files[0].id], MoveTarget::Excluded)
         .unwrap();
+    let r = run_output(&b, &output(OutputMode::Copy, Some(&dest), false));
+    assert_eq!(r.done, 10);
+    assert_eq!(b.results().unwrap().written.len(), 10);
     let again = analyse(&b, &env.src());
     assert!(!again.edited);
     assert_eq!(again.edit_undo_depth, 0);
     assert_eq!(again.history_depth, 1);
+    // A new analysis starts with nothing written.
+    assert!(again.written.is_empty());
+    assert_eq!(again.summary.written, 0);
+}
+
+/// The paths an output of `files` writes, from the names of `a`.
+fn planned_paths(a: &ArrangementDto, subfolders: bool, files: &[u32]) -> Vec<String> {
+    let mut out = Vec::new();
+    for g in &a.groups {
+        for m in &g.members {
+            if files.contains(&m.file_id) {
+                let p = if subfolders {
+                    Path::new(&g.folder_name).join(&m.new_name)
+                } else {
+                    PathBuf::from(&m.new_name)
+                };
+                out.push(p.display().to_string());
+            }
+        }
+    }
+    out
+}
+
+fn all_members(a: &ArrangementDto) -> Vec<u32> {
+    a.groups
+        .iter()
+        .flat_map(|g| g.members.iter().map(|m| m.file_id))
+        .collect()
+}
+
+/// IPC.md "Writing part of the arrangement" end to end: a selection is
+/// copied, leaves the window and keeps its names; the rest goes to the same
+/// destination with subfolders, the names continue, nothing gets " (2)";
+/// the undo of each output brings its files back.
+#[test]
+fn a_selection_then_the_rest_and_their_undo() {
+    let env = Env::new();
+    let (b, a) = analysed(&env, 85);
+    let dest = env.tmp.path().join("parts");
+    let groups = real_groups(&a);
+    let (g1, g2) = (groups[0].clone(), groups[1].clone());
+    assert_eq!((g1.name.as_str(), g2.name.as_str()), ("1", "2"));
+    // Two tiles of group 1, every member of group 2 (its header ticked),
+    // and an id that is not in the analysis.
+    let mut sel: Vec<u32> = g1.members[..2].iter().map(|m| m.file_id).collect();
+    sel.extend(g2.members.iter().map(|m| m.file_id));
+    sel.push(9_999);
+    let mut req = output(OutputMode::Copy, Some(&dest), false);
+    req.file_ids = Some(sel.clone());
+    let plan = b.preview_output(&req).unwrap();
+    assert_eq!((plan.files, plan.left_out), (5, 1));
+    assert!(plan.blocked.is_none());
+    let mut first_paths = planned_paths(&a, false, &sel);
+    let rep = run_output(&b, &req);
+    assert_eq!(rep.done, 5);
+
+    let r = b.results().unwrap();
+    let mut written = sel[..5].to_vec();
+    written.sort_unstable();
+    assert_eq!(r.written, written);
+    assert_eq!(r.summary.written, 5);
+    assert!(all_members(&r).iter().all(|f| !written.contains(f)));
+    let g = r.groups.iter().find(|g| g.id == g1.id).unwrap();
+    assert_eq!((g.kind, g.name.as_str(), g.written), ("group", "1", 2));
+    assert_eq!(g.members.len(), 1);
+    assert!(g.members[0].new_name.starts_with("1_3."));
+    assert!(
+        r.groups.iter().all(|g| g.id != g2.id),
+        "group 2 is all written"
+    );
+    let names: Vec<&str> = r.groups.iter().map(|g| g.name.as_str()).collect();
+    assert!(!names.contains(&"2"), "2 has written files: {names:?}");
+    // Group 1 (one image left) now sorts after the album of three, which
+    // takes the next free number: 3.
+    assert_eq!(names[..2], ["3", "1"]);
+    // A selection of written files only cannot be written.
+    let mut again = output(OutputMode::Copy, Some(&dest), false);
+    again.file_ids = Some(written.clone());
+    let p = b.preview_output(&again).unwrap();
+    assert_eq!(
+        p.blocked.as_deref(),
+        Some("None of the selected images can be written.")
+    );
+    assert_eq!(p.left_out, 5);
+    // Written files cannot be edited.
+    assert!(b.move_files(&[written[0]], MoveTarget::Loners).is_err());
+
+    // The rest, to the same destination, with subfolders.
+    let rest = all_members(&r);
+    assert_eq!(rest.len(), 6);
+    let req2 = output(OutputMode::Copy, Some(&dest), true);
+    let plan2 = b.preview_output(&req2).unwrap();
+    assert_eq!(
+        (plan2.files, plan2.left_out, plan2.renamed_for_collision),
+        (6, 0, 0)
+    );
+    let second_paths = planned_paths(&r, true, &rest);
+    assert!(second_paths.iter().any(|p| p.starts_with("group_1\\1_3.")));
+    let rep2 = run_output(&b, &req2);
+    assert_eq!(rep2.done, 6);
+    first_paths.extend(second_paths);
+    first_paths.sort();
+    let got = listing(&dest);
+    assert_eq!(got, first_paths, "every file at its planned name");
+    assert!(got.iter().all(|p| !p.contains(" (")), "no \" (2)\" name");
+    let r2 = b.results().unwrap();
+    assert_eq!(r2.written.len(), 11);
+    assert!(r2.groups.is_empty());
+
+    // Undo the second output, then the first.
+    let u = b.undo_output().unwrap();
+    assert_eq!((u.removed, u.remaining), (6, 0));
+    let back = b.results().unwrap();
+    assert_eq!(back.written, written);
+    assert_eq!(back.groups, r.groups, "the rest is back as it was");
+    let u = b.undo_output().unwrap();
+    assert_eq!((u.removed, u.remaining), (5, 0));
+    let back = b.results().unwrap();
+    assert!(back.written.is_empty());
+    assert_eq!(back.summary.written, 0);
+    assert_eq!(back.groups, a.groups, "the full arrangement is back");
+    assert!(listing(&dest).is_empty());
+}
+
+/// `set_similarity` regroups only the files that are not written; their
+/// numbers stay reserved.
+#[test]
+fn a_regroup_leaves_the_written_files_out() {
+    let env = Env::new();
+    let (b, a) = analysed(&env, 85);
+    let dest = env.tmp.path().join("parts");
+    let g1 = real_groups(&a)[0].clone();
+    let ids: Vec<u32> = g1.members.iter().map(|m| m.file_id).collect();
+    let mut req = output(OutputMode::Copy, Some(&dest), false);
+    req.file_ids = Some(ids.clone());
+    run_output(&b, &req);
+    for sim in [30, 85] {
+        let r = b.set_similarity(sim, true).unwrap();
+        let mut w = ids.clone();
+        w.sort_unstable();
+        assert_eq!(r.written, w);
+        assert!(all_members(&r).iter().all(|f| !ids.contains(f)));
+        assert_eq!(all_members(&r).len() + r.omitted.len(), 8);
+        assert!(r.groups.iter().all(|g| g.name != "1"), "1 stays reserved");
+        assert_eq!(r.summary.grouped + r.summary.loners, 8);
+    }
+    let r = b.results().unwrap();
+    assert_eq!(real_groups(&r).len(), 2);
+    assert_eq!(real_groups(&r)[0].name, "2");
 }
 
 /// An embedder that blocks until released, to hold an analysis open.

@@ -19,6 +19,10 @@
 //   noattach  attach_loners rejects (no image is close enough to a group)
 //   capped    every arrangement has capped: true (the engine hit its pair
 //             limit), so the "Raise the similarity" notice shows
+//   refuse    the first undo of an output refuses some files (the entries of
+//             "history" always do)
+//   written   (implies results) part of group 1 and all of group 2 are
+//             already written by a copy, which the history can undo
 //
 // The mock keeps a real arrangement: the images belong to fake albums with a
 // fixed similarity structure, so the slider regroups, and edits, naming, the
@@ -201,21 +205,35 @@ export function createMockBackend(params) {
   let summaryBase = null;
 
   // ---------- arrangement state ----------
-  // groups: engine order, then groups made by edits. Only real groups (2+ images).
-  function newArrangement(T) {
+  // groups: engine order, then groups made by edits. Only real groups (2+ images),
+  // except a group that has written files: it stays while it has 1 image left.
+  // written: file id -> { name, n, gid }, the name prefix and index it was written
+  // with and the group it was written from ("Writing part of the arrangement").
+  function newArrangement(T, written = new Map()) {
     return {
       similarity: T,
-      groups: cluster(lib, T).map((ids) => ({ id: nextGroupId++, ids, name: null, edited: false })),
+      // only the files that are not written are grouped again
+      groups: cluster(lib, T).map((ids) => ids.filter((i) => !written.has(i))).filter((ids) => ids.length >= 2)
+        .map((ids) => ({ id: nextGroupId++, ids, name: null, edited: false })),
       excluded: new Set(),
       singleIds: new Map(),
       lonersId: nextGroupId++,
       edited: false,
+      written,
     };
   }
   const snapshot = () => JSON.stringify({ groups: arr.groups, excluded: [...arr.excluded], edited: arr.edited });
   function restore(s) {
     const o = JSON.parse(s);
     arr.groups = o.groups; arr.excluded = new Set(o.excluded); arr.edited = o.edited;
+    purgeWritten(); // an edit step never brings a written file back
+  }
+  const hasWritten = (gid) => { for (const w of arr.written.values()) if (w.gid === gid) return true; return false; };
+  /** Take the written files out of every group and the excluded set. */
+  function purgeWritten() {
+    for (const g of arr.groups) g.ids = g.ids.filter((i) => !arr.written.has(i));
+    for (const i of arr.written.keys()) arr.excluded.delete(i);
+    tidy();
   }
   function editStep(fn) {
     const before = snapshot();
@@ -257,11 +275,11 @@ export function createMockBackend(params) {
   /** The current Arrangement (docs/IPC.md), names computed. */
   function present() {
     const grouped = inGroups();
-    const loners = lib.files.filter((f) => !grouped.has(f.id) && !arr.excluded.has(f.id))
+    const loners = lib.files.filter((f) => !grouped.has(f.id) && !arr.excluded.has(f.id) && !arr.written.has(f.id))
       .sort((a, b) => (lower(a.path) < lower(b.path) ? -1 : 1));
     // "New names": groups of kind "group" by size, then cohesion (tighter first), then lowest file id,
     // worked out again after every edit
-    const raw = arr.groups.map((g) => {
+    const raw = arr.groups.filter((g) => g.ids.length).map((g) => {
       const om = ordered(g.ids);
       const coh = om.reduce((a, m) => a + m.match, 0) / om.length;
       return { kind: "group", id: g.id, ids: g.ids, name: g.name, edited: g.edited, coh, minId: Math.min(...g.ids) };
@@ -279,21 +297,32 @@ export function createMockBackend(params) {
     } else {
       for (const f of loners) omitted.push(f.id);
     }
+    // written files: a numbered group that holds some keeps its number (pinned), other
+    // numbered groups skip those numbers, and every name counts on after its highest index
+    const pins = new Map(), held = new Set(), maxN = new Map(), count = new Map();
+    for (const w of arr.written.values()) {
+      const k = lower(w.name);
+      if (/^\d+$/.test(w.name)) { held.add(w.name); pins.set(w.gid, w.name); }
+      maxN.set(k, Math.max(maxN.get(k) || 0, w.n));
+      count.set(k, (count.get(k) || 0) + 1);
+    }
     let n = 1;
+    const nextNumber = () => { while (held.has(String(n))) n++; return String(n++); };
     const groups = raw.map((g) => {
-      const name = g.name || String(n++);
+      const name = g.name || pins.get(g.id) || nextNumber();
+      const base = maxN.get(lower(name)) || 0;
       const om = ordered(g.ids);
-      const members = om.map((m, i) => ({ fileId: m.f.id, exemplar: m.exemplar, match: m.match, newName: `${name}_${i + 1}${extOf(m.f.name)}` }));
+      const members = om.map((m, i) => ({ fileId: m.f.id, exemplar: m.exemplar, match: m.match, newName: `${name}_${base + i + 1}${extOf(m.f.name)}` }));
       const cohesion = Math.round((members.reduce((a, m) => a + m.match, 0) / members.length) * 10) / 10;
       return { id: g.id, kind: g.kind, name, folderName: g.name ? g.name : `group_${name}`, custom: !!g.name,
-        members, cohesion, edited: g.edited };
+        members, cohesion, edited: g.edited, written: count.get(lower(name)) || 0 };
     });
-    const nGroups = arr.groups.length;
+    const nGroups = arr.groups.filter((g) => g.ids.length).length;
     const nGrouped = arr.groups.reduce((a, g) => a + g.ids.length, 0);
     return {
       scanId: lib.scanId, folders: [...lib.folders], similarity: arr.similarity, loners: settings.loners,
-      files: lib.files.map(fileEntry), groups, excluded, omitted,
-      summary: { ...summaryBase, groups: nGroups, grouped: nGrouped, loners: loners.length, excluded: excluded.length },
+      files: lib.files.map(fileEntry), groups, excluded, omitted, written: [...arr.written.keys()],
+      summary: { ...summaryBase, groups: nGroups, grouped: nGrouped, loners: loners.length, excluded: excluded.length, written: arr.written.size },
       errors, errorCount, capped: flags.has("capped"), edited: arr.edited,
       editUndoDepth: undo.length, editRedoDepth: redo.length, historyDepth: historyDepth(),
     };
@@ -312,7 +341,10 @@ export function createMockBackend(params) {
     }
     for (const i of ids) arr.excluded.delete(i);
   }
-  const tidy = () => { arr.groups = arr.groups.filter((g) => g.ids.length >= 2); };
+  // A group with written files stays while it has 0 or 1 image left: with none it is not
+  // shown (no Group in the Arrangement), but an undo of the output can still return
+  // its files to it.
+  const tidy = () => { arr.groups = arr.groups.filter((g) => g.ids.length >= 2 || hasWritten(g.id)); };
 
   function needArrangement() {
     if (!lib || !arr) throw "There is no arrangement yet. Analyse some folders first.";
@@ -320,8 +352,8 @@ export function createMockBackend(params) {
     if (outRun) throw "Wait for the output to finish.";
   }
 
-  function load(T) {
-    arr = newArrangement(T);
+  function load(T, written) {
+    arr = newArrangement(T, written);
     undo = []; redo = [];
   }
 
@@ -344,7 +376,7 @@ export function createMockBackend(params) {
   }
 
   // ---------- start state ----------
-  if (flags.has("results") || flags.has("edited")) {
+  if (flags.has("results") || flags.has("edited") || flags.has("written")) {
     scanId++;
     makeLib(scanId, { folders: SAMPLE_FOLDERS[0], recursive: true, useCache: true });
     summaryBase.elapsedMs = 8421;
@@ -373,6 +405,21 @@ export function createMockBackend(params) {
       fake("inPlace", 48, 6, null, 26 * 3600e3),
       fake("move", 300, 0, "E:\\Albums\\Grouped", 9 * 86400e3),
     ];
+  }
+  if (flags.has("written") && arr && arr.groups.length >= 2) {
+    // a copy of part of group 1 and all of group 2, as if written earlier in this arrangement
+    const a = present();
+    const [g1, g2] = a.groups;
+    const dest = "D:\\Sorted pictures";
+    const pickd = [...g1.members.slice(0, Math.min(3, g1.members.length - 1)).map((m) => [g1, m]), ...g2.members.map((m) => [g2, m])];
+    const steps = pickd.map(([g, m]) => {
+      const f = fileById.get(m.fileId);
+      markWritten({ fileId: m.fileId, gid: g.id, groupName: g.name, n: indexOf(m.newName) });
+      return { fileId: m.fileId, from: f.path, to: `${dest}\\${m.newName}`, undone: false, scanId: lib.scanId, gid: g.id };
+    });
+    purgeWritten();
+    history.unshift({ opId: opId++, mode: "copy", when: Date.now() - 20 * 60e3, destination: dest, folders: [...lib.folders],
+      files: steps.length, remaining: steps.length, steps, tries: 0 });
   }
 
   function historyDepth() { return history.filter((e) => e.remaining > 0).length; }
@@ -416,26 +463,36 @@ export function createMockBackend(params) {
   }
 
   // ---------- output ----------
+  /** The index n of a new name "<name>_<n><.ext>". */
+  function indexOf(newName) { const m = /_(\d+)$/.exec(stemOf(newName)); return m ? Number(m[1]) : 0; }
+  function markWritten(it) { arr.written.set(it.fileId, { name: it.groupName, n: it.n, gid: it.gid }); }
+
+  /** The files the request writes (fileIds null: all), and how many of fileIds are left out. */
   function planItems(request) {
     const a = present();
     const files = new Map(a.files.map((f) => [f.id, f]));
+    const want = Array.isArray(request.fileIds) ? new Set(request.fileIds) : null;
     const items = [];
     for (const g of a.groups) {
       for (const m of g.members) {
+        if (want && !want.has(m.fileId)) continue;
         const f = files.get(m.fileId);
         let dir;
         if (request.mode === "inPlace") dir = request.subfolders ? `${f.root}\\${g.folderName}` : f.folder;
         else dir = request.subfolders ? `${trimSep(request.destination)}\\${g.folderName}` : trimSep(request.destination);
-        items.push({ fileId: f.id, from: f.path, dir, newName: m.newName, size: f.size });
+        items.push({ fileId: f.id, from: f.path, dir, newName: m.newName, size: f.size, gid: g.id, groupName: g.name, n: indexOf(m.newName) });
       }
     }
-    return items;
+    return { items, leftOut: want ? want.size - items.length : 0 };
   }
 
   function makePlan(request) {
     const mode = request.mode;
-    const plan = { mode, files: 0, unchanged: 0, foldersToCreate: 0, renamedForCollision: 0, samples: [], bytes: 0, blocked: null, warnings: [] };
-    if (mode !== "inPlace") {
+    const plan = { mode, files: 0, unchanged: 0, leftOut: 0, foldersToCreate: 0, renamedForCollision: 0, samples: [], bytes: 0, blocked: null, warnings: [] };
+    const { items, leftOut } = planItems(request);
+    plan.leftOut = leftOut;
+    if (Array.isArray(request.fileIds) && !items.length) plan.blocked = "None of the selected images can be written.";
+    if (mode !== "inPlace" && !plan.blocked) {
       const d = (request.destination || "").trim();
       if (!d) plan.blocked = "Choose a destination folder first.";
       else if (!/^[a-z]:\\|^\\\\/i.test(d)) plan.blocked = "The destination must be a full folder path, for example D:\\Sorted.";
@@ -447,13 +504,13 @@ export function createMockBackend(params) {
       }
     }
     if (!plan.blocked && flags.has("blocked")) plan.blocked = "The destination is on a read-only drive.";
-    const items = planItems(request);
     const dirs = new Set();
     let k = 0;
     const out = [];
+    const same = [];
     for (const it of items) {
       let to = `${it.dir}\\${it.newName}`;
-      if (mode === "inPlace" && lower(to) === lower(it.from)) { plan.unchanged++; continue; }
+      if (mode === "inPlace" && lower(to) === lower(it.from)) { plan.unchanged++; same.push(it); continue; }
       if (flags.has("collide") && k % 23 === 4) { to = `${it.dir}\\${stemOf(it.newName)} (2)${extOf(it.newName)}`; plan.renamedForCollision++; }
       k++;
       dirs.add(lower(it.dir));
@@ -466,10 +523,10 @@ export function createMockBackend(params) {
     if (plan.renamedForCollision) plan.warnings.push(`${plan.renamedForCollision} names are taken already. Those files get a “ (2)” name; nothing is overwritten.`);
     if (mode === "inPlace" && request.subfolders) plan.warnings.push("The files move into new subfolders of the folders you analysed.");
     if (mode !== "copy" && lib.folders.some((f) => /^\\\\/.test(f))) plan.warnings.push("Some source folders are network shares.");
-    return { plan, items: out };
+    return { plan, items: out, same };
   }
 
-  async function runOutput(id, request, items, ctl) {
+  async function runOutput(id, request, items, same, ctl) {
     const slow = flags.has("slow") ? 10 : 1;
     const total = items.length;
     const perTick = Math.max(1, Math.ceil(total / (25 / slow)));
@@ -483,7 +540,8 @@ export function createMockBackend(params) {
       else if (i % 331 === 200) rep.failed.push({ fileId: it.fileId, message: "Access is denied. (os error 5)" });
       else {
         rep.done++;
-        steps.push({ fileId: it.fileId, from: it.from, to: it.to, undone: false });
+        steps.push({ fileId: it.fileId, from: it.from, to: it.to, undone: false, scanId: lib.scanId, gid: it.gid });
+        markWritten(it);
         if (request.mode !== "copy") {
           const f = fileById.get(it.fileId);
           const p = splitPath(it.to);
@@ -495,6 +553,9 @@ export function createMockBackend(params) {
         await sleep(40);
       }
     }
+    // inPlace: a file that already had its new name and place is written too
+    for (const it of same) markWritten(it);
+    purgeWritten();
     if (steps.length) {
       history.unshift({ opId: id, mode: request.mode, when: Date.now(), destination: rep.destination, folders: [...lib.folders],
         files: steps.length, remaining: steps.length, steps, tries: 0 });
@@ -557,7 +618,7 @@ export function createMockBackend(params) {
       settings.similarity = T;
       try { localStorage.setItem("ig-mock-settings", JSON.stringify(settings)); } catch { /* ignore */ }
       const keepSingles = arr.singleIds;
-      load(T);
+      load(T, arr.written); // the written files keep their names and stay out
       arr.singleIds = keepSingles;
       return present();
     },
@@ -570,7 +631,7 @@ export function createMockBackend(params) {
     },
     move_files: ({ fileIds, target }) => {
       needArrangement();
-      const ids = fileIds.filter((i) => fileById.has(i));
+      const ids = fileIds.filter((i) => fileById.has(i) && !arr.written.has(i));
       if (!ids.length) throw "None of these images is in the arrangement.";
       if (target === "loners") return editStep(() => { detach(ids); tidy(); });
       if (target === "excluded") return editStep(() => { detach(ids); for (const i of ids) arr.excluded.add(i); tidy(); });
@@ -639,15 +700,16 @@ export function createMockBackend(params) {
     attach_loners: () => {
       needArrangement();
       const grouped = inGroups();
-      const loners = lib.files.filter((f) => !grouped.has(f.id) && !arr.excluded.has(f.id));
-      if (!loners.length || !arr.groups.length) throw "There is no image that matches nothing, or no group to attach it to.";
+      const loners = lib.files.filter((f) => !grouped.has(f.id) && !arr.excluded.has(f.id) && !arr.written.has(f.id));
+      const shown = arr.groups.filter((g) => g.ids.length);
+      if (!loners.length || !shown.length) throw "There is no image that matches nothing, or no group to attach it to.";
       if (flags.has("noattach")) throw `No image is close enough to a group: each one is below ${arr.similarity - 10}% to every group.`;
       // the mock attaches every loner to the group with the highest mean similarity (ties: lowest group id);
       // the real backend also requires at least similarity − 10
       return editStep(() => {
         const plan = loners.map((f) => {
           let best = null, bestS = -1;
-          for (const g of arr.groups) {
+          for (const g of shown) {
             let s = 0;
             for (const id of g.ids) s += sim(f, fileById.get(id));
             s /= g.ids.length;
@@ -707,13 +769,13 @@ export function createMockBackend(params) {
     },
     apply_output: ({ request }) => {
       needArrangement();
-      const { plan, items } = makePlan(request);
+      const { plan, items, same } = makePlan(request);
       if (plan.blocked) throw plan.blocked;
       if (!plan.files) throw "Nothing to do: every image already has its new name and place.";
       const id = ++opId;
       const ctl = { cancel: false };
       outRun = ctl;
-      runOutput(id, request, items, ctl).then((rep) => {
+      runOutput(id, request, items, same, ctl).then((rep) => {
         rep.unchanged = plan.unchanged;
         outRun = null;
         emit("output-finished", rep);
@@ -737,7 +799,7 @@ export function createMockBackend(params) {
       const todo = e.steps.filter((s) => !s.undone);
       for (let i = todo.length - 1; i >= 0; i--) {
         const s = todo[i];
-        if (e.tries === 1 && i % 41 === 5) {
+        if (e.tries === 1 && i % 41 === 5 && (s.fileId < 0 || flags.has("refuse"))) {
           rep.refused.push({ path: s.to, reason: e.mode === "copy" ? "the copy was changed since the output" : "changed since the output" });
           continue;
         }
@@ -748,7 +810,15 @@ export function createMockBackend(params) {
           const f = fileById.get(s.fileId);
           if (f && lib && lower(f.path) === lower(s.to)) { const p = splitPath(s.from); f.path = s.from; f.name = p.name; f.folder = p.folder; }
         }
+        // a file of this arrangement is no longer written: back to its group, else to "matches nothing"
+        if (lib && arr && s.scanId === lib.scanId && arr.written.has(s.fileId)) {
+          const w = arr.written.get(s.fileId);
+          arr.written.delete(s.fileId);
+          const g = groupById(w.gid);
+          if (g && !g.ids.includes(s.fileId)) g.ids.push(s.fileId);
+        }
       }
+      if (arr) purgeWritten();
       e.remaining = e.steps.filter((s) => !s.undone).length;
       rep.remaining = e.remaining;
       rep.historyDepth = historyDepth();

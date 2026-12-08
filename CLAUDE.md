@@ -20,7 +20,7 @@ build.bat
 ```
 
 ```powershell
-# Tests: 167 pass, 4 ignored
+# Tests: 175 pass, 4 ignored
 cargo test --workspace
 cargo test -p igcore        # 84 tests, 2 ignored benchmarks
 cargo test -p igembed       # 8 tests
@@ -37,7 +37,7 @@ py -3 -m http.server 5181 --directory ui
 # then open http://127.0.0.1:5181/?mock=results
 ```
 
-- Mock switches in the query string: `?mock=results,large,slow,none,fail,errors,cmderr,edited,history,blocked,collide,noattach,capped`
+- Mock switches in the query string: `?mock=results,large,slow,none,fail,errors,cmderr,edited,history,blocked,collide,noattach,capped,written,refuse`
   and `groups=N`. Inside the app the mock loads only with `?mock`; without
   the backend the app shows an error page.
 - `ImageGrouper.exe --window-pos=X,Y` places the window (a test aid; the

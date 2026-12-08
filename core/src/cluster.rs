@@ -52,6 +52,32 @@ pub fn group(store: &Store, similarity: f64) -> Grouping {
     out
 }
 
+/// [`group`] over the files `ids` of `store` only (the files that are not
+/// written): the other vectors take no part in the search or the linkage.
+/// Ids in the result are those of `store`.
+pub fn group_subset(store: &Store, ids: &[FileId], similarity: f64) -> Grouping {
+    if ids.len() == store.len() && ids.iter().enumerate().all(|(k, &id)| id as usize == k) {
+        return group(store, similarity);
+    }
+    let mut sub = Store::with_capacity(ids.len());
+    for &id in ids {
+        sub.push(store.get(id as usize));
+    }
+    let g = group(&sub, similarity);
+    let map = |k: FileId| ids[k as usize];
+    let mut out = Grouping {
+        clusters: g
+            .clusters
+            .into_iter()
+            .map(|c| c.into_iter().map(map).collect())
+            .collect(),
+        loners: g.loners.into_iter().map(map).collect(),
+        capped: g.capped,
+    };
+    out.loners.sort_unstable();
+    out
+}
+
 /// The members with the exemplar first, then by match descending, then id.
 pub fn order_members(store: &Store, members: &[FileId]) -> Vec<FileId> {
     let d = describe(store, members);

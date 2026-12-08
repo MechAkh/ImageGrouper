@@ -16,6 +16,7 @@ import { setScanId } from "./tile.js";
 import { openViewer, closeViewer, refreshViewer, viewerOpen } from "./viewer.js";
 
 const LONERS_COLLAPSE_AT = 60;
+const WRITE_LABEL = "Write selected…";
 
 export function initResults(app) {
   const scroller = $("#glist");
@@ -278,10 +279,15 @@ export function initResults(app) {
     if (kinds.has("excluded") && kinds.size === 1) items.push({ label: n > 1 ? `Put${many} back` : "Put back", hint: "Del", run: () => move(ids, "loners"), disabled: busy() });
     if (!(kinds.has("excluded") && kinds.size === 1)) items.push({ label: "Leave out of the output", run: () => leaveOut(ids), disabled: busy() });
     items.push(
+      { label: WRITE_LABEL, hint: "Ctrl+Enter", run: () => app.writeSelected(), disabled: busy() },
       { label: "Open", run: () => openExternal(id) },
       { label: "Show in Explorer", run: () => reveal(id) },
       { label: "Copy path", run: () => copyPath(id) });
     openMenu(x, y, items, returnTo || lastFocusEl);
+    // the shared menu module takes no ids: mark the item here for the stable DOM hook
+    for (const b of document.querySelectorAll("body > .menu .menu-item")) {
+      if (b.firstChild?.textContent === WRITE_LABEL) { b.id = "write-selected"; b.title = "Write the selected images and the ticked groups now"; }
+    }
   }
 
   // ---------- the "Move to group" picker ----------
@@ -469,6 +475,7 @@ export function initResults(app) {
     toggleCollapse: (key) => { collapse.set(key, !collapsed(key)); list.refresh(); },
     rename, split, dissolve, merge, attachLoners,
     selectGroup: (gid, on) => { if (on) groupSel.add(gid); else groupSel.delete(gid); touch("ticked"); },
+    writeSelected: () => app.writeSelected(),
     tileClick,
     tileOpen: (t) => view(Number(t.dataset.id)),
     tileMenu: (t, x, y) => { focusTile(t); menuAt(Number(t.dataset.id), x, y, t); },
@@ -581,6 +588,10 @@ export function initResults(app) {
       h("span", { class: "stat" }, h("strong", null, formatCount(s.loners ?? 0)), s.loners === 1 ? " matches nothing" : " match nothing"),
     ];
     if (s.excluded) parts.push(h("span", { class: "stat" }, h("strong", null, formatCount(s.excluded)), " left out"));
+    if (s.written) {
+      parts.push(h("span", { class: "stat written", title: "Images an output of these groups already wrote. They are no longer shown; Undo in History brings them back." },
+        h("strong", null, formatCount(s.written)), " written"));
+    }
     if (state.errorCount) {
       const b = h("button", { class: "link-btn", type: "button" }, plural(state.errorCount, "unreadable file", "unreadable files"));
       b.addEventListener("click", () => app.showErrors());
@@ -622,7 +633,7 @@ export function initResults(app) {
     const b = busy();
     $("#sel-summary").replaceChildren(...(n
       ? [h("strong", null, plural(n, "image", "images")), " selected"]
-      : [groupSel.size ? `${plural(groupSel.size, "group", "groups")} ticked for Merge` : "Click an image to select it. Drag images onto another group to move them."]));
+      : [groupSel.size ? `${plural(groupSel.size, "group", "groups")} ticked` : "Click an image to select it. Drag images onto another group to move them."]));
     for (const id of ["#sel-move", "#sel-new", "#sel-remove", "#sel-exclude"]) $(id).disabled = b || !n;
     $("#sel-clear").disabled = !n && !groupSel.size;
     list.refreshSelection();
@@ -649,8 +660,27 @@ export function initResults(app) {
   renderSettings();
   renderEditButtons();
 
+  /**
+   * What "Selection" writes (IPC.md "Writing part of the arrangement"): the selected
+   * tiles plus every member of the groups whose header is ticked.
+   */
+  function selectionIds() {
+    const ids = new Set([...state.ticked].filter((id) => secOf.has(id)));
+    if (groupSel.size) {
+      for (const s of state.results?.groups || []) if (s.kind === "group" && groupSel.has(s.gid)) for (const m of s.members) ids.add(m.id);
+    }
+    return ids;
+  }
+
   return {
     applyResults,
+    /** After an output or its undo: render the new arrangement, anchored as after an edit. */
+    applyAfterOutput(r, clear) {
+      const a = list.captureAnchor(null);
+      if (clear) { state.ticked.clear(); groupSel.clear(); anchor = null; }
+      applyResults(r, true, a);
+    },
+    selectionIds,
     regroup,
     setLoners,
     undoEdit,

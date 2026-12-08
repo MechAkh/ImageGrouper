@@ -342,6 +342,11 @@ select option { background: var(--surface); color: var(--text); }
 .gactions .btn .ico { opacity: .8; }
 .gmerge { border-color: var(--accent); color: var(--accent); background: transparent; }
 .gmerge:hover:not(:disabled) { background: var(--accent-soft); }
+.gwrite { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.gwrite:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 86%, var(--text)); }
+/* "+3 written": part of this group left the window with an earlier output */
+.gwritten { flex: none; height: 22px; line-height: 20px; padding: 0 8px; border-radius: 11px; font-size: 11px; font-weight: 600; color: var(--accent-soft-text); border: 1px dashed var(--accent); cursor: help; }
+.summary .stat.written strong { color: var(--accent-soft-text); }
 .gtoggle[aria-expanded="true"] .ico { transform: rotate(180deg); }
 @container (max-width: 760px) { .gfolder { display: none; } }
 @container (max-width: 620px) { .gcoh { display: none; } .gactions .btn .ico { display: none; } }
@@ -390,6 +395,14 @@ body.tile-dragging.no-drop, body.tile-dragging.no-drop * { cursor: no-drop !impo
 .out-sub { flex: none; }
 .out-sub .hint { display: inline; }
 .out-apply { height: 40px; padding: 0 22px; flex: none; min-width: 150px; }
+/* what to write: everything not written yet, or the selection */
+.out-scope { display: flex; flex-direction: column; gap: 4px; flex: none; width: 230px; }
+.out-scope-seg span { font-size: 13px; }
+.out-scope-seg input:disabled { cursor: default; }
+.out-scope-seg input:disabled + span { opacity: .45; }
+.out-scope .hint { min-height: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.out-scope .hint.need { color: var(--warn-fg); }
+@media (max-width: 1300px) { .out-scope { width: 190px; } .out-scope-seg span { font-size: 12px; } }
 .out-busy { display: flex; align-items: center; gap: 16px; min-height: 54px; }
 .out-prog-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .out-prog-text { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

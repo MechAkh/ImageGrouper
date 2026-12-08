@@ -89,6 +89,23 @@ You can also build the exe yourself; see [Build from source](#build-from-source)
 - **Cancel** stops after the file in hand. What was done stays done and is in
   the history.
 
+### Writing part of the groups
+
+Switch the output bar from **All** to **Selection** to write only the
+selected images and the groups whose header is ticked (or use **Write
+selected…** on a tile's menu or a ticked group header; <kbd>Ctrl</kbd>+<kbd>Enter</kbd>
+starts the output). Written images leave the window, so you can go on
+grouping the rest and write it later.
+
+- Names stay unique across these outputs: a group that is partly written
+  keeps its number and the rest counts on (`1_1`…`1_3` written, then
+  `1_4`, `1_5` …), and other groups skip the numbers already used, also
+  after you change the similarity. Later outputs into the same folder fit
+  in without ` (2)` names.
+- The summary shows how many images are written, and a group shows
+  "+3 written".
+- Undoing an output brings its images back into the group they came from.
+
 ### Undo and history
 
 **History** lists the outputs, newest first, at most 50. The list survives a
@@ -201,7 +218,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 ```
 
-`cargo test --workspace` runs 167 tests; 4 are ignored (2 benchmarks, and 2
+`cargo test --workspace` runs 175 tests; 4 are ignored (2 benchmarks, and 2
 probe tests that need `IG_PROBE_DIR`). No test opens a window, uses the
 network or touches files outside temporary folders.
 

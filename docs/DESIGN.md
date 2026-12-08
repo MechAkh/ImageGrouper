@@ -392,12 +392,50 @@ group, back to the loners or to excluded (by drag, menu or keys); merge
 (the first id keeps its name and identity); split in two (section 6.4);
 dissolve (every member goes back to the loners); rename; attach the loners
 to their nearest groups (section 6.6). A group left with one image becomes
-a loner; a group left empty disappears. Each edit is one undo step.
+a loner; a group left empty disappears (unless it holds written files,
+section 8.1). Each edit is one undo step.
 
 `set_similarity` regroups from the vectors in memory and clears the edit
 history. When the arrangement is edited, it rejects with the exact message
 `edited` until the UI has asked the user and calls again with
 `discardEdits`.
+
+### 8.1 Written files
+
+An output can write a selection (IPC.md "Writing part of the
+arrangement"). Files it wrote are **written**: they leave every list and
+are not shown, so the user can go on grouping the rest.
+
+- The arrangement keeps a map file id → (the view id of the group it was
+  written from, the name prefix, the index `n`, the folder name, the op
+  id). The map is outside the undo and redo snapshots: marking files
+  written, or not written again, is no edit step.
+- A snapshot that `undo_edit` or `redo_edit` makes current again is
+  normalised against the map: written files are taken out; a file that an
+  undo of an output brought back and that the snapshot does not hold goes
+  to the loners. So an edit undo never brings a written file back. Group
+  ids keep counting up across undo, so an id is never given twice.
+- A group that holds written files stays a group with one image left, and
+  stays (not shown, no edit can name it) with none, so an undo of the
+  output puts the files back into the same group id. It goes away when
+  its written files are all undone and it is empty, or on
+  `set_similarity`.
+- The app marks the files when the output finishes, from the executor's
+  report: the files done, and with `inPlace` the unchanged ones; skipped
+  and failed files stay. It uses the view the output was planned from, so
+  every file keeps exactly the name it was written with.
+- The undo of an output of the current arrangement (the app keeps op id →
+  analysis) makes the files the undo put back (`UndoReport.put_back`: a
+  moved file restored, a copy removed) not written again: each returns to
+  the group it was written from if that group still exists, else to the
+  loners. A refused file stays written. A group of one that holds no
+  written file any more follows the usual rule (a loner).
+- `set_similarity` groups only the files that are not written
+  (`cluster::group_subset`: the written vectors take no part in the search
+  or the linkage); the new groups take ids after every id used so far, and
+  the written map stays, so their names stay reserved.
+- A written file cannot be moved; the selection of an output counts it in
+  `leftOut`.
 
 In the UI, tiles are dragged with pointer events, not HTML5 drag and drop:
 Tauri's drag-drop handling swallows HTML5 drag events in the WebView.
@@ -420,6 +458,22 @@ IPC.md "New names" is the contract. In short:
   order, the extension the file's own: `1_1.jpg`, `1_2.jpg`, `2_1.png`,
   `Beach_1.jpg`.
 - The subfolder name is `group_<n>`, or the user's name.
+
+With written files (section 8.1) the names stay unique across outputs of
+one arrangement; every comparison is without case:
+
+- A numbered group that holds written files under a number is pinned to
+  it (the lowest, if there are several); it no longer follows the size
+  order. If two groups claim one number, the first in view order gets it.
+- Every other numbered group, single or loners group takes the next number
+  that has no written files under it: numbering skips those numbers.
+- Each name counts on after the highest index written under it:
+  `1_1`…`1_3` written, the rest become `1_4`, `1_5` …; the same for a
+  custom name, also one given by a rename to a name with written files
+  under it (`rename_group` compares only with the groups shown).
+- When an undo of an output shows a hidden group again whose custom name
+  another group has taken since, it returns to the numbering.
+- `Group.written` counts the written files under the group's name now.
 
 ### 9.2 Output modes
 
@@ -452,6 +506,14 @@ nothing. The plan:
    place), `foldersToCreate` and `bytes`, and keeps at most 6 samples for
    the confirm dialog.
 
+With `fileIds` the plan holds only the selected files that the view writes
+(members of a group, a single or the loners group); the other selected ids
+(excluded, omitted, written, unknown; doubles count once) are `leftOut`.
+When none is left the plan is blocked ("None of the selected images can be
+written."). The collision handling does not change: a name written earlier
+is on disk, and with the reserved names it is normally never asked for
+again.
+
 The plan is deterministic for the same inputs (the temporary names take a
 seed). A test cross-checks it against a naive simulator.
 
@@ -474,8 +536,9 @@ the plan and the step is never replaced. Long paths are supported.
 - A cancel is honoured only between units: a chain or a cycle runs to its
   end, so a cancel never leaves a temporary name behind. What was done
   stays done and is in the history.
-- After `move` and `inPlace` the file table holds the new paths; the
-  arrangement stays, so the output can be undone and run again.
+- After `move` and `inPlace` the file table holds the new paths. The files
+  the output wrote become written (section 8.1); the report lists them
+  (`done_ids`, plus the plan's unchanged files).
 
 The app has no delete path. The only removal is the undo of its own
 copies (section 11).
@@ -524,7 +587,8 @@ walking its records backwards:
   Refused and failed files stay in the entry (`remaining`), so the undo can
   be retried.
 - When the undone files belong to the current arrangement, their paths go
-  back too.
+  back too, and the files the undo put back are no longer written
+  (section 8.1).
 - There is no redo: run the output again.
 
 ## 12. Cache (`core::cache`)
@@ -626,7 +690,7 @@ owns, so the calls work from any thread.
 
 ## 15. Tests and benchmarks
 
-`cargo test --workspace`: 167 tests pass, 4 ignored.
+`cargo test --workspace`: 175 tests pass, 4 ignored.
 
 | Crate / target | Tests |
 |---|---|
